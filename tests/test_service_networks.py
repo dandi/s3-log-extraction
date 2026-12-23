@@ -267,6 +267,26 @@ def test_azure_dates_answered_with_a_page_are_skipped(
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize("status_code", [400, 403, 503])
+def test_azure_dates_answered_with_an_error_status_are_skipped(
+    url_to_payload: dict[str, dict | str | requests.RequestException],
+    mocked_service_listings: list[str],
+    status_code: int,
+) -> None:
+    """A date answered with an error other than a 404 does not end the lookup, which goes on to the older dates."""
+    for days_before_today in range(-7, 2):
+        url_to_payload[_azure_service_tags_url(_TODAY - datetime.timedelta(days=days_before_today))] = (
+            requests.HTTPError(f"{status_code} Error", response=types.SimpleNamespace(status_code=status_code))
+        )
+
+    service_networks = fetch_service_networks()
+
+    assert service_networks["Azure"] == _EXPECTED_SERVICE_NETWORKS["Azure"]
+    assert _AZURE_SERVICE_TAGS_URL in mocked_service_listings
+    assert _AZURE_DOWNLOAD_PAGE_URL not in mocked_service_listings
+
+
+@pytest.mark.ai_generated
 @pytest.mark.parametrize(
     "direct_payload",
     [
@@ -292,10 +312,10 @@ def test_azure_falls_back_to_the_download_page(
     assert mocked_service_listings.count(_AZURE_DOWNLOAD_PAGE_URL) == 1
     assert mocked_service_listings.count(_AZURE_MOVED_SERVICE_TAGS_URL) == 1
     azure_urls_requested = [url for url in mocked_service_listings if url.startswith(_AZURE_SERVICE_TAGS_FOLDER_URL)]
-    if direct_payload is None:
-        assert len(azure_urls_requested) == 7 + 28 + 1  # Every date in the window was tried
+    if isinstance(direct_payload, requests.ConnectionError):
+        assert azure_urls_requested == [first_azure_url]  # An unreachable server is not tried again for every date
     else:
-        assert azure_urls_requested == [first_azure_url]  # A failing server is not tried again for every date
+        assert len(azure_urls_requested) == 7 + 28 + 1  # Every date in the window was tried
 
 
 @pytest.mark.ai_generated
@@ -339,6 +359,14 @@ def test_unavailable_listing_warns_and_keeps_the_other_services(
             },
             "its download page could not be read either",
             id="download-server-and-page-unavailable",
+        ),
+        pytest.param(
+            {
+                _AZURE_SERVICE_TAGS_URL: requests.HTTPError("403 Client Error: Forbidden for the dated file"),
+                _AZURE_DOWNLOAD_PAGE_URL: "<html>No link here</html>",
+            },
+            "The first error other than a 404 was HTTPError: 403 Client Error: Forbidden for the dated file",
+            id="download-server-refuses-and-changed-download-page",
         ),
         pytest.param({_SERVICE_NAME_TO_URLS["VPN"][0]: ""}, "holds no IPv4 ranges", id="empty-listing"),
     ],
@@ -482,27 +510,14 @@ def test_every_published_listing_is_available_remote() -> None:
 
 @pytest.mark.remote
 @pytest.mark.ai_generated
-def test_azure_file_is_found_without_its_download_page_remote(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_azure_file_is_found_without_its_download_page_remote() -> None:
     """
     The newest Azure file should be found on the download server alone, without reading its download page.
 
     The download page is only a fallback, so a failure of the lookup by date would otherwise go unnoticed for as long
     as the page answers. The page sits behind bot protection that turns away CI machines at times, which is what the
-    lookup by date exists to avoid.
+    lookup by date exists to avoid. The lookup is called on its own, so that its error names what the server answered.
     """
-    ip_utils_module = s3_log_extraction.ip_utils._ip_utils
-    request_published_listing = ip_utils_module._request_published_listing
-
-    def _request_published_listing_but_not_the_download_page(url: str, /) -> requests.Response:
-        if url == ip_utils_module._AZURE_DOWNLOAD_PAGE_URL:
-            message = "The Azure service tags file was not found on the download server, so its download page was read."
-            raise AssertionError(message)
-        return request_published_listing(url)
-
-    monkeypatch.setattr(
-        ip_utils_module, "_request_published_listing", _request_published_listing_but_not_the_download_page
-    )
-
-    azure_service_tags = ip_utils_module._request_azure_service_tags()
+    azure_service_tags = s3_log_extraction.ip_utils._ip_utils._request_azure_service_tags_by_date()
 
     assert any(service_tag["name"] == "AzureCloud" for service_tag in azure_service_tags["values"])
