@@ -144,38 +144,67 @@ def _utc_today() -> datetime.date:
     return today
 
 
-def _request_azure_service_tags() -> dict:
+def _request_azure_service_tags_by_date() -> dict:
     """
-    Request the newest weekly Azure service tags file, directly from the download server where possible.
+    Request the newest weekly Azure service tags file from the download server, by the dates it may carry.
 
     The dated file names are tried in the download folder from a week ahead of today back to four weeks before it,
-    newest first, and the first one answered with JSON is used. Only when none is found, or the download server fails,
-    is the download page read for the link to the current file.
+    newest first, and the first one answered with JSON is used. A date answered with any error status is skipped, since
+    the server does not always answer a date without a file with a 404. The lookup only stops early when the server
+    cannot be reached at all.
+
+    Raises
+    ------
+    RuntimeError
+        If no file was found. The message names the first error status other than a 404, or the connection failure.
     """
     import requests
 
     today = _utc_today()
-    direct_failure = (
-        f"No file dated within {_AZURE_SERVICE_TAGS_LOOKBACK_IN_DAYS} days of today was found in "
-        f"{_AZURE_SERVICE_TAGS_FOLDER_URL}."
-    )
+    first_unexpected_error = None
     for days_before_today in range(-_AZURE_SERVICE_TAGS_LOOKAHEAD_IN_DAYS, _AZURE_SERVICE_TAGS_LOOKBACK_IN_DAYS + 1):
         file_date = today - datetime.timedelta(days=days_before_today)
         service_tags_url = f"{_AZURE_SERVICE_TAGS_FOLDER_URL}/ServiceTags_Public_{file_date:%Y%m%d}.json"
         try:
             azure_service_tags = _request_published_listing(service_tags_url).json()
         except requests.HTTPError as exception:
-            if getattr(exception.response, "status_code", None) == _NOT_FOUND_STATUS_CODE:
-                continue
-            direct_failure = f"{type(exception).__name__}: {exception}"
-            break
-        # A date with no file may also be answered with a page rather than a 404, which is not JSON either.
+            status_code = getattr(exception.response, "status_code", None)
+            if status_code != _NOT_FOUND_STATUS_CODE and first_unexpected_error is None:
+                first_unexpected_error = exception
+            continue
+        # A date with no file may also be answered with a page rather than an error status, which is not JSON either.
         # Listed ahead of `RequestException`, since the JSON error of `requests` is one of those as well.
         except ValueError:
             continue
         except requests.RequestException as exception:
-            direct_failure = f"{type(exception).__name__}: {exception}"
-            break
+            message = f"{type(exception).__name__}: {exception}"
+            raise RuntimeError(message) from exception
+        return azure_service_tags
+
+    message = (
+        f"No file dated within {_AZURE_SERVICE_TAGS_LOOKBACK_IN_DAYS} days of today was found in "
+        f"{_AZURE_SERVICE_TAGS_FOLDER_URL}."
+    )
+    if first_unexpected_error is not None:
+        message += (
+            f" The first error other than a 404 was {type(first_unexpected_error).__name__}: {first_unexpected_error}"
+        )
+    raise RuntimeError(message) from first_unexpected_error
+
+
+def _request_azure_service_tags() -> dict:
+    """
+    Request the newest weekly Azure service tags file, directly from the download server where possible.
+
+    Only when the lookup by date finds no file is the download page read for the link to the current one.
+    """
+    import requests
+
+    try:
+        azure_service_tags = _request_azure_service_tags_by_date()
+    except RuntimeError as exception:
+        direct_failure = str(exception)
+    else:
         return azure_service_tags
 
     try:
