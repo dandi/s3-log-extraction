@@ -59,7 +59,7 @@ python -c 'import secrets; print(secrets.token_urlsafe(32))'
 Store the printed value somewhere safe. Without it the addresses in the cache cannot be read again, and no summary can be generated from them. Then set it in every shell that runs the commands below.
 
 ```bash
-export S3_LOG_EXTRACTION_PASSWORD="<the stored value>"
+export S3_LOG_EXTRACTION_PASSWORD="<stored value>"
 ```
 
 **2. [Optional] Choose where the cache goes.** Extracted data is stored under `~/.cache/s3_log_extraction` unless you point it at a disk with more space.

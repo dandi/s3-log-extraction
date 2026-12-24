@@ -49,7 +49,7 @@ python -c 'import secrets; print(secrets.token_urlsafe(32))'
 Store the printed value somewhere safe, and set the variable from it in every shell that runs the commands.
 
 ```bash
-export S3_LOG_EXTRACTION_PASSWORD="<the stored value>"
+export S3_LOG_EXTRACTION_PASSWORD="<stored value>"
 ```
 
 A weak password is refused. It must be at least 16 characters long, hold at least 8 distinct characters, and reach an estimated entropy of 90 bits. A randomly generated secret such as the one above is recommended. Use the same password for every command that works on the same cache.
