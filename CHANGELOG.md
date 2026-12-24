@@ -12,6 +12,8 @@
 
 ### 🚀 Enhancement
 
+- `s3logextraction update summaries` now takes about half the time, and about a quarter of it in a small test with encrypted IP addresses, which is the default. It reads the addresses of each asset once per run instead of four or five times, and parses timestamps faster. The summaries it writes are unchanged. ([#335](https://github.com/dandi/s3-log-extraction/pull/335))
+
 - The last listing obtained from each published IP range source is saved in the `service_networks` folder of the cache directory. A source that cannot be reached is replaced by its saved copy, with a warning, for up to 30 days, so a brief outage no longer changes the region labels. `fetch_service_networks` takes the cache directory to use. ([#329](https://github.com/dandi/s3-log-extraction/pull/329))
 
 ## v1.15.0
