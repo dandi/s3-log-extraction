@@ -21,6 +21,23 @@ from ..ip_utils import (
 from ..ip_utils._ip_utils import _read_ips_from_file
 
 
+def _parse_timestamp(timestamp: str, /) -> datetime.datetime:
+    """
+    Parse one line of ``timestamps.txt`` as ``strptime`` does with ``TIMESTAMP_FORMAT``, only faster.
+
+    Extraction writes twelve digits, which ``fromisoformat`` reads about ten times as fast. It also accepts text that
+    is no such timestamp, for instance a time zone, an ISO week, or an hour of 24. Only twelve digits with a valid
+    hour are therefore given to it. The rest is left to ``strptime``, which raises a ``ValueError`` when malformed.
+    """
+    has_twelve_digits = len(timestamp) == 12 and timestamp.isascii() and timestamp.isdigit()
+    # `strptime` reads a two-digit year from 69 onward as one of the 1900s
+    if has_twelve_digits and timestamp[:2] < "69" and timestamp[6:8] < "24":
+        parsed_timestamp = datetime.datetime.fromisoformat(f"20{timestamp[:6]}T{timestamp[6:]}")
+    else:
+        parsed_timestamp = datetime.datetime.strptime(timestamp, TIMESTAMP_FORMAT)
+    return parsed_timestamp
+
+
 def _collect_asset_views(
     *,
     asset_directory: pathlib.Path,
@@ -28,6 +45,7 @@ def _collect_asset_views(
     session_timeout_in_seconds: int = SESSION_TIMEOUT_IN_SECONDS,
     excluded_ips: frozenset[str] = frozenset(),
     region_resolver: RegionResolver | None = None,
+    ips: list[str] | None = None,
 ) -> list[tuple[str, str]]:
     """
     Collect the views of a single asset.
@@ -67,6 +85,9 @@ def _collect_asset_views(
     region_resolver : RegionResolver, optional
         Resolves each IP address to its region/service label, used to leave out the sessions of requesters
         labeled ``"GitHub"``. If not provided, no requester is left out by label.
+    ips : list of str, optional
+        The address of every request of the asset, for a caller that has already read ``ips.txt``.
+        If not provided, the file is read here.
 
     Returns
     -------
@@ -100,7 +121,8 @@ def _collect_asset_views(
 
     timestamps = [stripped for line in timestamps_file_path.read_text().splitlines() if (stripped := line.strip())]
     downloads = [stripped for line in download_file_path.read_text().splitlines() if (stripped := line.strip())]
-    ips = _read_ips_from_file(file_path=ips_file_path, use_encryption=use_encryption)
+    if ips is None:
+        ips = _read_ips_from_file(file_path=ips_file_path, use_encryption=use_encryption)
 
     if not len(timestamps) == len(downloads) == len(ips):
         message = (
@@ -119,9 +141,7 @@ def _collect_asset_views(
         if download != "0":  # Full downloads are not views
             continue
 
-        parsed_timestamps_per_ip[ip].append(
-            datetime.datetime.strptime(timestamp, TIMESTAMP_FORMAT).replace(tzinfo=datetime.timezone.utc)
-        )
+        parsed_timestamps_per_ip[ip].append(_parse_timestamp(timestamp))
 
     views: list[tuple[str, str]] = []
     for ip, parsed_timestamps in parsed_timestamps_per_ip.items():
@@ -169,6 +189,7 @@ def _collect_unique_ips(
     use_encryption: bool = True,
     region_resolver: RegionResolver | None = None,
     excluded_ips: frozenset[str] = frozenset(),
+    ips_by_asset_directory: dict[pathlib.Path, list[str]] | None = None,
 ) -> set[str]:
     """
     Collect all unique IP addresses across the given asset directories.
@@ -187,6 +208,9 @@ def _collect_unique_ips(
     excluded_ips : frozenset of str, optional
         Individual addresses left out of the collected set regardless of their label, as returned by
         ``get_excluded_ips``. Defaults to an empty set, which excludes nothing.
+    ips_by_asset_directory : dict of pathlib.Path to list of str, optional
+        The address of every request of each asset, for a caller that has already read the ``ips.txt`` files.
+        If not provided, the files are read here.
 
     Returns
     -------
@@ -196,14 +220,14 @@ def _collect_unique_ips(
     """
     unique_ips: set[str] = set()
     for asset_directory in asset_directories:
-        full_ips_file_path = asset_directory / "ips.txt"
-        if not full_ips_file_path.exists():
-            continue
-        ips = [
-            ip
-            for ip in _read_ips_from_file(file_path=full_ips_file_path, use_encryption=use_encryption)
-            if not is_excluded_ip(ip=ip, excluded_ips=excluded_ips)
-        ]
+        if ips_by_asset_directory is not None:
+            all_ips = ips_by_asset_directory[asset_directory]
+        else:
+            full_ips_file_path = asset_directory / "ips.txt"
+            if not full_ips_file_path.exists():
+                continue
+            all_ips = _read_ips_from_file(file_path=full_ips_file_path, use_encryption=use_encryption)
+        ips = [ip for ip in all_ips if not is_excluded_ip(ip=ip, excluded_ips=excluded_ips)]
         if region_resolver is None:
             unique_ips.update(ips)
         else:
@@ -220,13 +244,14 @@ def _summarize_dataset_requester_count(
     region_resolver: RegionResolver,
     use_encryption: bool = True,
     excluded_ips: frozenset[str] = frozenset(),
+    unique_ips: set[str] | None = None,
 ) -> None:
     """
     Compute and save the unique requester count for a dataset.
 
-    Reads all ``ips.txt`` files from the given asset directories, counts the
-    number of unique IP addresses across the entire dataset (excluding GitHub IPs), and writes the value to
-    ``summary_file_path``.
+    Counts the number of unique IP addresses across the entire dataset (excluding GitHub IPs), and writes the value
+    to ``summary_file_path``. The addresses are collected from all ``ips.txt`` files of the given asset directories,
+    unless the caller passes them as ``unique_ips``.
 
     The count is not paired with any location, so it cannot single out a requester and is written with
     its true value on every update.
@@ -246,13 +271,17 @@ def _summarize_dataset_requester_count(
     excluded_ips : frozenset of str, optional
         Individual addresses left out of the requester count, as returned by ``get_excluded_ips``.
         Defaults to an empty set, which excludes nothing.
+    unique_ips : set of str, optional
+        The unique addresses of the dataset, as returned by ``_collect_unique_ips`` with the arguments above.
+        If not provided, they are collected here.
     """
-    unique_ips = _collect_unique_ips(
-        asset_directories=asset_directories,
-        use_encryption=use_encryption,
-        region_resolver=region_resolver,
-        excluded_ips=excluded_ips,
-    )
+    if unique_ips is None:
+        unique_ips = _collect_unique_ips(
+            asset_directories=asset_directories,
+            use_encryption=use_encryption,
+            region_resolver=region_resolver,
+            excluded_ips=excluded_ips,
+        )
 
     if not unique_ips:
         return
@@ -348,7 +377,7 @@ def generate_summaries(
             dataset_id = dataset.name
 
             asset_directories = sorted([file_path.parent for file_path in dataset.rglob(pattern="*bytes_sent.txt")])
-            _summarize_dataset(
+            unique_ips = _summarize_dataset(
                 dataset_id=dataset_id,
                 asset_directories=asset_directories,
                 summary_directory=summary_directory,
@@ -359,14 +388,7 @@ def generate_summaries(
                 excluded_ips=excluded_ip_set,
             )
 
-            all_archive_unique_ips.update(
-                _collect_unique_ips(
-                    asset_directories=asset_directories,
-                    use_encryption=use_encryption,
-                    region_resolver=region_resolver,
-                    excluded_ips=excluded_ip_set,
-                )
-            )
+            all_archive_unique_ips.update(unique_ips)
     finally:
         if owns_resolver:
             region_resolver.close()
@@ -387,28 +409,50 @@ def _summarize_dataset(
     use_encryption: bool = True,
     region_disclosure_threshold: int = REGION_DISCLOSURE_THRESHOLD,
     excluded_ips: frozenset[str] = frozenset(),
-) -> None:
-    # Sessionizing decrypts ips.txt, so it is done once here and shared by all three summaries
-    views_by_asset_directory = {
-        asset_directory: _collect_asset_views(
+) -> set[str]:
+    """
+    Write every summary of a dataset and return its unique requesters, as collected by ``_collect_unique_ips``.
+
+    Decrypting an ``ips.txt`` takes far longer than anything else done with it, so each is read once here and all that
+    the summaries need from it is derived together. The full list of addresses is held for one asset at a time.
+    """
+    views_by_asset_directory: dict[pathlib.Path, list[tuple[str, str]]] = {}
+    included_by_asset_directory: dict[pathlib.Path, list[bool]] = {}
+    regions_by_asset_directory: dict[pathlib.Path, list[str]] = {}
+    unique_ips: set[str] = set()
+    for asset_directory in asset_directories:
+        ips_file_path = asset_directory / "ips.txt"
+        # `_collect_asset_views` raises when the file is missing, so `ips` is always a list after it
+        ips = (
+            _read_ips_from_file(file_path=ips_file_path, use_encryption=use_encryption)
+            if ips_file_path.exists()
+            else None
+        )
+        views_by_asset_directory[asset_directory] = _collect_asset_views(
             asset_directory=asset_directory,
             use_encryption=use_encryption,
             excluded_ips=excluded_ips,
             region_resolver=region_resolver,
+            ips=ips,
         )
-        for asset_directory in asset_directories
-    }
 
-    # Excluded addresses leave every summary, so the requests they made are masked out of each one. Without any
-    # excluded address the mask is skipped entirely, which spares decrypting ips.txt once more.
-    included_by_asset_directory = {
-        asset_directory: [
-            not is_excluded_ip(ip=ip, excluded_ips=excluded_ips)
-            for ip in _read_ips_from_file(file_path=asset_directory / "ips.txt", use_encryption=use_encryption)
+        # Excluded addresses leave every summary, so the requests they made are masked out of each one. Without any
+        # excluded address the mask is skipped entirely.
+        if excluded_ips:
+            included_by_asset_directory[asset_directory] = [
+                not is_excluded_ip(ip=ip, excluded_ips=excluded_ips) for ip in ips
+            ]
+        included = included_by_asset_directory.get(asset_directory)
+
+        regions_by_asset_directory[asset_directory] = [
+            region_resolver.resolve(ip) for ip in _select_included(values=ips, included=included)
         ]
-        for asset_directory in asset_directories
-        if excluded_ips
-    }
+        unique_ips |= _collect_unique_ips(
+            asset_directories=[asset_directory],
+            region_resolver=region_resolver,
+            excluded_ips=excluded_ips,
+            ips_by_asset_directory={asset_directory: ips},
+        )
 
     _summarize_dataset_by_day(
         asset_directories=asset_directories,
@@ -432,6 +476,7 @@ def _summarize_dataset(
         included_by_asset_directory=included_by_asset_directory,
         use_encryption=use_encryption,
         region_disclosure_threshold=region_disclosure_threshold,
+        regions_by_asset_directory=regions_by_asset_directory,
     )
     _summarize_dataset_requester_count(
         asset_directories=asset_directories,
@@ -439,7 +484,9 @@ def _summarize_dataset(
         region_resolver=region_resolver,
         use_encryption=use_encryption,
         excluded_ips=excluded_ips,
+        unique_ips=unique_ips,
     )
+    return unique_ips
 
 
 def _assemble_activity_summary(
@@ -527,7 +574,7 @@ def _summarize_dataset_by_day(
         included = included_by_asset_directory.get(asset_directory)
 
         dates = [
-            datetime.datetime.strptime(timestamp.strip(), TIMESTAMP_FORMAT).strftime(format="%Y-%m-%d")
+            _parse_timestamp(timestamp.strip()).date().isoformat()
             for timestamp in timestamps_file_path.read_text().splitlines()
         ]
         all_dates.extend(_select_included(values=dates, included=included))
@@ -619,7 +666,9 @@ def _summarize_dataset_by_region(
     included_by_asset_directory: dict[pathlib.Path, list[bool]],
     use_encryption: bool = True,
     region_disclosure_threshold: int = REGION_DISCLOSURE_THRESHOLD,
+    regions_by_asset_directory: dict[pathlib.Path, list[str]] | None = None,
 ) -> None:
+    # `regions_by_asset_directory` holds one label per request that is kept. Without it, `ips.txt` is read here
     all_regions = []
     all_bytes_sent = []
     all_downloads = []
@@ -638,8 +687,11 @@ def _summarize_dataset_by_region(
 
         included = included_by_asset_directory.get(asset_directory)
 
-        full_ips = _read_ips_from_file(file_path=full_ips_file_path, use_encryption=use_encryption)
-        regions = [region_resolver.resolve(ip) for ip in _select_included(values=full_ips, included=included)]
+        if regions_by_asset_directory is not None:
+            regions = regions_by_asset_directory[asset_directory]
+        else:
+            full_ips = _read_ips_from_file(file_path=full_ips_file_path, use_encryption=use_encryption)
+            regions = [region_resolver.resolve(ip) for ip in _select_included(values=full_ips, included=included)]
         all_regions.extend(regions)
 
         bytes_sent_file_path = asset_directory / "bytes_sent.txt"

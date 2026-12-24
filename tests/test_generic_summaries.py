@@ -1039,6 +1039,104 @@ def test_views_are_counted_on_the_day_the_session_began(tmpdir: py.path.local) -
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize("download", [_STREAMING, _DOWNLOAD])
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        "2501010000zz",  # Not digits
+        "250101000000.5",  # More than the twelve digits
+        "2501010000Z",  # A time zone in place of the seconds
+        "25W011000000",  # An ISO week in place of the month and day
+        "251301000000",  # There is no thirteenth month
+        "250229000000",  # 2025 is not a leap year
+        "250101240000",  # Midnight is hour 0 and not hour 24, which would fall on the next day
+        "250101006000",  # There is no sixtieth minute
+    ],
+)
+def test_malformed_timestamps_are_refused(tmpdir: py.path.local, timestamp: str, download: int) -> None:
+    """A timestamp the extraction cannot have written stops the summaries instead of being counted on some day."""
+    test_dir = pathlib.Path(tmpdir)
+    _write_asset(
+        asset_directory=test_dir / "extraction" / "ds001" / "asset.nwb",
+        requests=[("250101000000", download, "192.0.2.0"), (timestamp, download, "192.0.2.0")],
+    )
+
+    with pytest.raises(ValueError, match=r"does not match format|unconverted data remains|must be in"):
+        s3_log_extraction.summarize.generate_summaries(
+            cache_directory=test_dir, use_encryption=False, region_resolver=MappingRegionResolver({}), excluded_ips=[]
+        )
+
+    assert list((test_dir / "summaries").rglob(pattern="*.tsv")) == []
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    ("timestamp", "expected_date"),
+    [
+        ("250101000000", "2025-01-01"),
+        ("250101235959", "2025-01-01"),
+        ("240229120000", "2024-02-29"),
+        ("201231235959", "2020-12-31"),
+    ],
+)
+def test_requests_are_counted_on_the_day_of_their_timestamp(
+    tmpdir: py.path.local, timestamp: str, expected_date: str
+) -> None:
+    """Every request is counted on its own day, up to the last second of it."""
+    test_dir = pathlib.Path(tmpdir)
+    _write_asset(
+        asset_directory=test_dir / "extraction" / "ds001" / "asset.nwb",
+        requests=[(timestamp, _STREAMING, "192.0.2.0"), (timestamp, _DOWNLOAD, "192.0.2.0")],
+    )
+
+    s3_log_extraction.summarize.generate_summaries(
+        cache_directory=test_dir, use_encryption=False, region_resolver=MappingRegionResolver({}), excluded_ips=[]
+    )
+
+    by_day = pandas.read_table(filepath_or_buffer=test_dir / "summaries" / "ds001" / "by_day.tsv")
+    assert by_day.to_dict(orient="records") == [
+        {
+            "date": expected_date,
+            "bytes_sent": 2,
+            "number_of_requests": 2,
+            "number_of_downloads": 1,
+            "number_of_views": 1,
+        }
+    ]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    ("excluded_ips", "expected_number_of_requesters"), [([], "2"), (["192.0.2.0"], "1")], ids=["none", "one"]
+)
+def test_summaries_read_the_addresses_of_an_asset_once(
+    tmpdir: py.path.local, monkeypatch: pytest.MonkeyPatch, excluded_ips: list[str], expected_number_of_requesters: str
+) -> None:
+    """Every read of an encrypted IP file derives the key again, so all summaries of a run share a single read."""
+    test_dir = pathlib.Path(tmpdir)
+    _write_asset(
+        asset_directory=test_dir / "extraction" / "ds001" / "asset.nwb",
+        requests=[("250101000000", _STREAMING, "192.0.2.0"), ("250101000001", _DOWNLOAD, "192.0.2.1")],
+    )
+
+    reader = unittest.mock.Mock(wraps=s3_log_extraction.summarize._generate_summaries._read_ips_from_file)
+    monkeypatch.setattr("s3_log_extraction.summarize._generate_summaries._read_ips_from_file", reader)
+    s3_log_extraction.summarize.generate_summaries(
+        cache_directory=test_dir,
+        use_encryption=False,
+        region_disclosure_threshold=0,
+        region_resolver=MappingRegionResolver({"192.0.2.0": "USA/CA", "192.0.2.1": "DEU/BE"}),
+        excluded_ips=excluded_ips,
+    )
+
+    assert reader.call_count == 1
+    summary_directory = test_dir / "summaries"
+    assert (summary_directory / "ds001" / "by_region.tsv").exists()
+    assert (summary_directory / "ds001" / "requester_count.tsv").read_text() == expected_number_of_requesters
+    assert (summary_directory / "archive" / "requester_count.tsv").read_text() == expected_number_of_requesters
+
+
+@pytest.mark.ai_generated
 def test_views_are_attributed_to_the_region_of_their_requester(tmpdir: py.path.local) -> None:
     """Each view is attributed to the region of the single IP that made it."""
     test_dir = pathlib.Path(tmpdir)
