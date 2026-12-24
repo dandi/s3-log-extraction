@@ -122,17 +122,17 @@ def test_extract_s3_bucket_resumes_from_the_record(
 
 
 @pytest.mark.ai_generated
-def test_extract_s3_bucket_detects_record_corruption(
+def test_extract_s3_bucket_detects_an_unfinished_log(
     cache_directory: pathlib.Path, inventory_of_example_logs: pathlib.Path
 ) -> None:
-    """A log that started but never finished means the extraction cache is unreliable and must be reset."""
+    """A log that started but has not finished means that the extraction cache cannot be relied on."""
     records_directory = cache_directory / "records"
     records_directory.mkdir()
     (records_directory / "RemoteS3LogAccessExtractor_s3-url-processing-start.txt").write_text("log_a\nlog_b\n")
     (records_directory / "RemoteS3LogAccessExtractor_s3-url-processing-end.txt").write_text("log_a\n")
     extractor = RemoteS3LogAccessExtractor(cache_directory=cache_directory, use_encryption=False)
 
-    with pytest.raises(ValueError, match="Record corruption from previous run detected"):
+    with pytest.raises(ValueError, match="whose extraction started but has not finished"):
         extractor.extract_s3_bucket(s3_root=_S3_ROOT, workers=1, inventory_directory=inventory_of_example_logs)
 
 
@@ -187,7 +187,11 @@ def test_extract_s3_bucket_with_encryption_matches_plaintext_extraction(
 
 @pytest.mark.ai_generated
 def test_extract_s3_url_in_parallel_mode_writes_under_its_process_directory(cache_directory: pathlib.Path) -> None:
-    """A worker writes beneath its own process-ID directory, to be merged into the cache once the batch is done."""
+    """
+    A worker writes beneath its own process-ID directory, to be merged into the cache once the batch is done.
+
+    Until then the log is not extracted, so it is left out of the end record.
+    """
     extractor = RemoteS3LogAccessExtractor(cache_directory=cache_directory, use_encryption=False)
 
     extractor._extract_s3_url(s3_url=_EXAMPLE_LOG_URLS[0], enable_stop=False, parallel_mode=True)
@@ -195,7 +199,8 @@ def test_extract_s3_url_in_parallel_mode_writes_under_its_process_directory(cach
     worker_directory = extractor.temporary_directory / str(os.getpid())
     assert len(list(worker_directory.rglob(pattern="*.txt"))) > 0
     assert list(extractor.extraction_directory.rglob(pattern="*.txt")) == []
-    assert _read_record(extractor.s3_url_processing_end_record_file_path) == [_EXAMPLE_LOG_URLS[0].split("/")[-1]]
+    assert _read_record(extractor.s3_url_processing_start_record_file_path) == [_EXAMPLE_LOG_URLS[0].split("/")[-1]]
+    assert _read_record(extractor.s3_url_processing_end_record_file_path) == []
 
     shutil.rmtree(path=extractor.temporary_directory, ignore_errors=True)
 

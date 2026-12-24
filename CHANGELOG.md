@@ -2,7 +2,13 @@
 
 ## Upcoming
 
+### ⚠️ Breaking
+
+- `S3LogAccessExtractor.extract_file` now returns the key of the log. With `parallel_mode=True` it leaves adding that key to the end record to the caller, so a script that merges the output itself has to add it after the merge. ([#334](https://github.com/dandi/s3-log-extraction/pull/334))
+
 ### 🐛 Bug Fix
+
+- `s3logextraction extract` no longer loses logs when a run fails. An unset, weak or wrong `S3_LOG_EXTRACTION_PASSWORD` now stops it before anything is written, and logs only count as extracted once their output is in the cache. After a run that was killed or failed while extracting, the next one asks for `reset extraction`, which now also clears the records of remote extractions. Object keys ending in `.txt` no longer break extraction. ([#334](https://github.com/dandi/s3-log-extraction/pull/334))
 
 - The lookup of the Azure IP ranges by date now goes on to older dates when Microsoft's download server answers a date with any error status, rather than only with a 404. When no file is found, the message names the error the server gave. ([#332](https://github.com/dandi/s3-log-extraction/pull/332))
 

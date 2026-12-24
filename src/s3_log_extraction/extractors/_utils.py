@@ -3,9 +3,112 @@ import pathlib
 import subprocess
 import tempfile
 
+import cryptography.fernet
 import tqdm
 
 from ..ip_utils._ip_utils import _read_ips_from_file, _write_ips_to_file
+from ..utils import get_key
+
+# The version byte and the leading zeros of the timestamp that every Fernet token starts with, as encoded in base64
+_ENCRYPTED_CONTENT_PREFIX = b"gAAAAA"
+
+
+def _check_password(extraction_directory: pathlib.Path, /) -> None:
+    """
+    Check that the encryption password can be used with an extraction directory, without writing anything.
+
+    The password has to be set, be strong enough, and decrypt what the directory already holds. Only the first
+    ``ips.txt`` file found is read for the latter, which keeps the check quick on a large cache.
+
+    Parameters
+    ----------
+    extraction_directory : pathlib.Path
+        The extraction directory that encrypted output is about to be merged into. It may be empty.
+
+    Raises
+    ------
+    OSError
+        If the password is not set.
+    ValueError
+        If the password is too weak, or is not the one the directory was written with, or if the directory was
+        written without encryption.
+    """
+    get_key()
+
+    ips_file_path = next(
+        (
+            file_path
+            for file_path in extraction_directory.rglob(pattern="ips.txt")
+            if file_path.is_file() and file_path.stat().st_size > 0
+        ),
+        None,
+    )
+    if ips_file_path is None:
+        return
+
+    try:
+        _read_ips_from_file(file_path=ips_file_path, use_encryption=True)
+    except cryptography.fernet.InvalidToken as exception:
+        with ips_file_path.open(mode="rb") as file_stream:
+            is_encrypted = file_stream.read(len(_ENCRYPTED_CONTENT_PREFIX)) == _ENCRYPTED_CONTENT_PREFIX
+        if is_encrypted:
+            message = (
+                "\n\nThe password in the `S3_LOG_EXTRACTION_PASSWORD` environment variable cannot decrypt the "
+                f"extraction cache at '{extraction_directory}'. The cache was written with another password, or with "
+                "another value of `S3_LOG_EXTRACTION_SALT`. Nothing was extracted or changed. "
+                "Set the values the cache was written with, then extract again.\n\n"
+            )
+        else:
+            message = (
+                f"\n\nThe extraction cache at '{extraction_directory}' was written without encryption, so encrypted "
+                "IP addresses cannot be added to it. Nothing was extracted or changed. "
+                "Extract with `--encryption false`, or call `s3logextraction reset extraction` first to extract "
+                "everything again with encryption.\n\n"
+            )
+        raise ValueError(message) from exception
+
+
+def _read_end_record(*, start_record_file_path: pathlib.Path, end_record_file_path: pathlib.Path) -> set[str]:
+    """
+    Read which logs an extractor has finished, after checking that it finished every log it started.
+
+    Parameters
+    ----------
+    start_record_file_path : pathlib.Path
+        The record of the logs whose extraction was started. It may not exist yet.
+    end_record_file_path : pathlib.Path
+        The record of the logs whose output is in the cache. It may not exist yet.
+
+    Returns
+    -------
+    set of str
+        The keys of the finished logs.
+
+    Raises
+    ------
+    ValueError
+        If a log was started but not finished.
+    """
+    end_record: set[str] = set()
+    if not start_record_file_path.exists():
+        return end_record
+
+    # A run that broke off before it finished any log leaves no end record at all
+    if end_record_file_path.exists():
+        end_record = set(end_record_file_path.read_text().splitlines())
+    unfinished_record_keys = set(start_record_file_path.read_text().splitlines()) - end_record
+    if len(unfinished_record_keys) > 0:
+        # IDEA: an advanced feature for the future could be looking at the timestamp of the 'started' log
+        # and cleaning the entire extraction directory of entries with that date (and possibly +/- a day around it)
+        message = (
+            f"\n\nThe extraction record '{start_record_file_path}' shows a log whose extraction started but has not "
+            "finished.\n"
+            "Either an extraction is running, in which case wait for it to end, or one was interrupted, in which "
+            "case call `s3logextraction reset extraction` to clean the extraction cache and records.\n\n"
+        )
+        raise ValueError(message)
+
+    return end_record
 
 
 def _create_temporary_directory(base_temporary_directory: pathlib.Path | None, /) -> pathlib.Path:
@@ -61,6 +164,12 @@ def _merge_file_into_extraction(
             file_stream.write(content)
 
 
+def _find_output_files(directory: pathlib.Path, /) -> list[pathlib.Path]:
+    """List the extraction output beneath a directory, leaving out the directory of an object key ending in '.txt'."""
+    output_file_paths = [file_path for file_path in directory.rglob(pattern="*.txt") if file_path.is_file()]
+    return output_file_paths
+
+
 def _merge_dir_to_extraction(
     *,
     source_dir: pathlib.Path,
@@ -73,7 +182,7 @@ def _merge_dir_to_extraction(
     For ``ips.txt`` files, existing encrypted content is decrypted, merged with new plaintext
     IPs, and re-encrypted. All other files are appended as raw bytes.
     """
-    for file_path in source_dir.rglob(pattern="*.txt"):
+    for file_path in _find_output_files(source_dir):
         relative_parts = file_path.relative_to(source_dir).parts
         destination_file_path = extraction_directory / pathlib.Path(*relative_parts)
         destination_file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -86,7 +195,6 @@ def _merge_dir_to_extraction(
 
 def _merge_worker_output_into_extraction(
     *,
-    files_to_copy: list[pathlib.Path],
     temporary_directory: pathlib.Path,
     extraction_directory: pathlib.Path,
     use_encryption: bool,
@@ -97,13 +205,8 @@ def _merge_worker_output_into_extraction(
     Each worker writes beneath its own process-ID directory inside ``temporary_directory``; that first
     component is stripped to give the destination path.
 
-    ``files_to_copy`` is taken as an argument rather than gathered here because the two extractors collect it
-    differently: the remote one keeps only entries that are files, the local one does not filter.
-
     Parameters
     ----------
-    files_to_copy : list of pathlib.Path
-        The worker output files to merge, already gathered by the caller.
     temporary_directory : pathlib.Path
         Root the per-worker directories sit under, used to make each path relative.
     extraction_directory : pathlib.Path
@@ -111,6 +214,7 @@ def _merge_worker_output_into_extraction(
     use_encryption : bool
         Whether ``ips.txt`` files are re-encrypted as they are merged.
     """
+    files_to_copy = _find_output_files(temporary_directory)
     for file_path in tqdm.tqdm(
         iterable=files_to_copy,
         total=len(files_to_copy),
