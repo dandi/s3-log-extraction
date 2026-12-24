@@ -40,10 +40,16 @@ s3logextraction extract <log directory> --cache <cache directory> --tmp <tempora
 
 ## Encryption password
 
-The requester addresses kept in the cache are encrypted by default. The password is read from the `S3_LOG_EXTRACTION_PASSWORD` environment variable, and a command that needs it fails when the variable is not set.
+The requester addresses kept in the cache are encrypted by default. The password is read from the `S3_LOG_EXTRACTION_PASSWORD` environment variable, and a command that needs it fails when the variable is not set. Generate a password once.
 
 ```bash
-export S3_LOG_EXTRACTION_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python -c 'import secrets; print(secrets.token_urlsafe(32))'
+```
+
+Store the printed value somewhere safe, and set the variable from it in every shell that runs the commands.
+
+```bash
+export S3_LOG_EXTRACTION_PASSWORD="<the stored value>"
 ```
 
 A weak password is refused. It must be at least 16 characters long, hold at least 8 distinct characters, and reach an estimated entropy of 90 bits. A randomly generated secret such as the one above is recommended. Use the same password for every command that works on the same cache.

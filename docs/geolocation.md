@@ -6,7 +6,7 @@ Requesters are geolocated while the summaries are generated, by `s3logextraction
 
 ## MaxMind credentials
 
-Addresses are looked up in the [GeoLite2-City](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/) database, which is downloaded with the credentials of a free [MaxMind](https://www.maxmind.com/en/geolite2/signup) account. Set them in the **MAXMIND_ACCOUNT_ID** and **MAXMIND_LICENSE_KEY** environment variables.
+Addresses are looked up in the [GeoLite2-City](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/) database, which is downloaded with the credentials of a free [MaxMind](https://www.maxmind.com/en/geolite2/signup) account. Set them in the `MAXMIND_ACCOUNT_ID` and `MAXMIND_LICENSE_KEY` environment variables.
 
 ```bash
 export MAXMIND_ACCOUNT_ID="your_account_id_here"
@@ -37,9 +37,9 @@ The GitHub ranges come from the GitHub API, which allows 60 unauthenticated requ
 
 ## When `by_region.tsv` is written
 
-`by_region.tsv` is the only summary that pairs activity with a location. It is therefore only written when the update it carries moves more than a threshold of resolved regions at once, and it is left as it was otherwise. A resolved region is a label that names a place, such as `USA/CA`. The other summaries are written on every run, so the totals of `by_region.tsv` can lag behind them, and a dataset with little activity may have no `by_region.tsv` yet.
+`by_region.tsv` is the only summary that pairs activity with a location. A small change to it could therefore show what a single requester did. To prevent that, it is only written when the numbers of more than a threshold of resolved regions differ from the file already there, and it is left as it was otherwise. When there is no file yet, every resolved region counts. A resolved region is a label with a slash, such as `USA/CA` or `AWS/us-east-1`. The other summaries are written on every run, so the totals of `by_region.tsv` can lag behind them, and a dataset with little activity may have no `by_region.tsv` yet.
 
-The threshold is 5 by default. Both `s3logextraction update summaries` and `s3logextraction update summaries --mode archive` take `--threshold` to change it.
+The threshold is 5 by default, so at least 6 regions must change. Both `s3logextraction update summaries` and `s3logextraction update summaries --mode archive` take `--threshold` to change it.
 
 
 

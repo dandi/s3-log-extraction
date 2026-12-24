@@ -50,13 +50,17 @@ Python 3.14 or later is required, and so is GAWK, which does the extraction and 
 
 Run the steps in this order. Every command lists its options with `--help`.
 
-**1. Set a password.** The requester addresses kept in the cache are encrypted with it, so use the same one for every later command.
+**1. Set a password.** The requester addresses kept in the cache are encrypted with it, so use the same one for every later command. Generate it once.
 
 ```bash
-export S3_LOG_EXTRACTION_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-Store the value somewhere safe. Without it the addresses in the cache cannot be read again, and no summary can be generated from them.
+Store the printed value somewhere safe. Without it the addresses in the cache cannot be read again, and no summary can be generated from them. Then set it in every shell that runs the commands below.
+
+```bash
+export S3_LOG_EXTRACTION_PASSWORD="<the stored value>"
+```
 
 **2. [Optional] Choose where the cache goes.** Extracted data is stored under `~/.cache/s3_log_extraction` unless you point it at a disk with more space.
 
@@ -76,7 +80,7 @@ Do not interrupt a long extraction with `ctrl+C` or `pkill`. Run this from anoth
 s3logextraction stop
 ```
 
-Running `extract` again later only processes the log files that are new.
+Running `extract` again later only processes the log files that are new. Logs that are still in an S3 bucket can be read from there, as [Remote extraction](https://github.com/dandi/s3-log-extraction/blob/main/docs/remote-extraction.md) explains.
 
 **4. Summarize each dataset.** A dataset is a top-level folder of the bucket, that is, the first part of each object key. Requesters are geolocated at this step, which needs the credentials of a free [MaxMind](https://www.maxmind.com/en/geolite2/signup) account.
 
@@ -100,6 +104,8 @@ s3logextraction update totals --mode archive
 ```bash
 s3logextraction update ip coordinates
 ```
+
+The coordinates are written to `ips/region_codes_to_coordinates.yaml` in the cache, encrypted by default, as [Geolocation](https://github.com/dandi/s3-log-extraction/blob/main/docs/geolocation.md#coordinates-for-maps) explains.
 
 **7. Share.** The results are in the `summaries` folder of the cache, ready to post in a public data repository. Each dataset has a `by_day.tsv`, `by_asset.tsv`, `by_region.tsv`, and `requester_count.tsv`. The `archive` folder holds a `by_day.tsv`, `by_region.tsv`, and `requester_count.tsv` across all datasets. `totals.json` and `archive_totals.json` hold the grand totals. A `by_region.tsv` is only written once enough regions have new activity, as [Geolocation](https://github.com/dandi/s3-log-extraction/blob/main/docs/geolocation.md#when-by_regiontsv-is-written) explains.
 

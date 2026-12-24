@@ -1,6 +1,6 @@
 # Remote S3 bucket extraction
 
-To extract logs from a remote S3 bucket, use the `--mode remote` flag. It needs the `remote` extra, which `pip install "s3-log-extraction[all]"` includes.
+To extract logs from a remote S3 bucket, use the `--mode remote` flag. It needs the `remote` extra, which `pip install "s3-log-extraction[all]"` includes. It also needs AWS credentials, set in the `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables or saved in `~/.aws/credentials` by `aws configure`.
 
 For large buckets, we strongly recommend setting up [AWS S3 Inventory](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-inventory.html) and downloading the inventory locally before running the extraction. Scanning the bucket directly via live network calls, which is the default when no `--inventory` path is given, can be extremely slow for buckets with millions of objects.
 

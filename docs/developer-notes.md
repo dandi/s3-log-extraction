@@ -24,7 +24,7 @@ In lieu of attempting fully validated parsing of each and every line from the lo
 
 These can also be used to verify the current state of the extraction process, such as warning about corrupt records or incomplete cache files.
 
-Each protocol is run on a folder of raw log files with `s3logextraction validate <protocol> <log directory>`. Run `s3logextraction validate --help` for the list of protocols.
+Each protocol is run on a folder of raw log files with `s3logextraction validate <protocol> <log directory>`. Only files whose names end in `.log` are validated, in that folder and its subfolders. S3 names its logs without that extension, so logs that still have those names are skipped without an error. Run `s3logextraction validate --help` for the list of protocols.
 
 The extraction heuristic pre-validator skips the lines of the same excluded IP addresses that extraction drops. See [Excluding requesters](excluding-requesters.md) for how to list them.
 
