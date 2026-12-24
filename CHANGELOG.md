@@ -12,6 +12,8 @@
 
 ### 🚀 Enhancement
 
+- Addresses can now be excluded at one stage only. Those listed in `~/.s3-log-extraction/excluded_ips_summary.txt` are left out of the summaries while their records stay in the cache, so the decision can be undone without a new extraction. Those in `excluded_ips_extraction.txt` are only dropped at extraction. `excluded_ips.txt` still applies to every stage, and `config.get_excluded_ips` takes the stage to read. ([#336](https://github.com/dandi/s3-log-extraction/pull/336))
+
 - The last listing obtained from each published IP range source is saved in the `service_networks` folder of the cache directory. A source that cannot be reached is replaced by its saved copy, with a warning, for up to 30 days, so a brief outage no longer changes the region labels. `fetch_service_networks` takes the cache directory to use. ([#329](https://github.com/dandi/s3-log-extraction/pull/329))
 
 ## v1.15.0
