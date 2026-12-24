@@ -19,7 +19,11 @@ def reset_extraction(cache_directory: str | pathlib.Path | None = None) -> None:
 
     records_directory = get_cache_subdirectory(cache_directory=cache_directory, name="records")
     records = list(
-        itertools.chain(records_directory.glob("*_extraction.log"), records_directory.glob("*_file-processing-*.txt"))
+        itertools.chain(
+            records_directory.glob("*_extraction.log"),
+            records_directory.glob("*_file-processing-*.txt"),
+            records_directory.glob("*_s3-url-processing-*.txt"),
+        )
     )
     for record in records:
         record.unlink(missing_ok=True)

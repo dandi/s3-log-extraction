@@ -22,6 +22,8 @@ def populated_cache_directory(tmp_path: pathlib.Path) -> pathlib.Path:
     (records_directory / "S3LogAccessExtractor_extraction.log").write_text("content\n")
     (records_directory / "S3LogAccessExtractor_file-processing-start.txt").write_text("content\n")
     (records_directory / "S3LogAccessExtractor_file-processing-end.txt").write_text("content\n")
+    (records_directory / "RemoteS3LogAccessExtractor_s3-url-processing-start.txt").write_text("content\n")
+    (records_directory / "RemoteS3LogAccessExtractor_s3-url-processing-end.txt").write_text("content\n")
     (records_directory / "DownloadsLogicPreValidator_abc123.txt").write_text("content\n")
 
     return cache_directory
@@ -45,12 +47,14 @@ def test_reset_extraction_clears_extraction_directory(populated_cache_directory:
         "S3LogAccessExtractor_extraction.log",
         "S3LogAccessExtractor_file-processing-start.txt",
         "S3LogAccessExtractor_file-processing-end.txt",
+        "RemoteS3LogAccessExtractor_s3-url-processing-start.txt",
+        "RemoteS3LogAccessExtractor_s3-url-processing-end.txt",
     ],
 )
 def test_reset_extraction_removes_extraction_records(
     populated_cache_directory: pathlib.Path, record_file_name: str
 ) -> None:
-    """Extraction logs and file-processing records should be removed."""
+    """Extraction logs and the processing records of both extractors should be removed."""
     reset_extraction(cache_directory=populated_cache_directory)
 
     assert (populated_cache_directory / "records" / record_file_name).exists() is False

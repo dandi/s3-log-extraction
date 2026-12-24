@@ -92,16 +92,23 @@ def test_extract_file_ignores_the_stop_file_when_disabled(tmp_path: pathlib.Path
 
 @pytest.mark.ai_generated
 def test_extract_file_in_parallel_mode_writes_under_its_process_directory(tmp_path: pathlib.Path) -> None:
-    """A worker writes beneath its own process-ID directory, to be merged into the cache once the batch is done."""
+    """
+    A worker writes beneath its own process-ID directory, to be merged into the cache once the batch is done.
+
+    Until then the log is not extracted, so it is left out of the end record and its key is returned instead.
+    """
     log_file = next(iter(_EXAMPLE_LOGS_DIRECTORY.iterdir()))
 
     extractor = S3LogAccessExtractor(cache_directory=tmp_path, use_encryption=False)
-    extractor.extract_file(file_path=log_file, enable_stop=False, parallel_mode=True)
+    record_key = extractor.extract_file(file_path=log_file, enable_stop=False, parallel_mode=True)
 
     worker_directory = extractor.temporary_directory / str(os.getpid())
     assert len(list(worker_directory.rglob(pattern="*.txt"))) > 0
     assert list(extractor.extraction_directory.rglob(pattern="*.txt")) == []
-    assert extractor.file_processing_end_record == {str(log_file.absolute())}
+    assert record_key == str(log_file.absolute())
+    assert extractor.file_processing_start_record_file_path.read_text().splitlines() == [record_key]
+    assert extractor.file_processing_end_record == set()
+    assert extractor.file_processing_end_record_file_path.exists() is False
 
     shutil.rmtree(path=extractor.temporary_directory, ignore_errors=True)
 

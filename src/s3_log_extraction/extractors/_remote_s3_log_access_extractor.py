@@ -15,6 +15,7 @@ import tqdm
 
 from ._globals import _STOP_EXTRACTION_FILE_NAME
 from ._utils import (
+    _check_password,
     _create_temporary_directory,
     _deploy_subprocess,
     _handle_aws_credentials,
@@ -162,6 +163,9 @@ class RemoteS3LogAccessExtractor:
 
         unprocessed_s3_urls = self.get_unprocessed_s3_urls(s3_root=s3_root, inventory_directory=inventory_directory)
 
+        if self.use_encryption and len(unprocessed_s3_urls) > 0:
+            _check_password(self.extraction_directory)
+
         # Created before any worker starts, so that every worker shares the same directory
         temporary_directory = self.temporary_directory
 
@@ -220,15 +224,16 @@ class RemoteS3LogAccessExtractor:
                         maxlen=0,
                     )
 
-                    files_to_copy = [
-                        path for path in temporary_directory.rglob(pattern="*.txt") if path.is_file() is True
-                    ]
                     _merge_worker_output_into_extraction(
-                        files_to_copy=files_to_copy,
                         temporary_directory=temporary_directory,
                         extraction_directory=self.extraction_directory,
                         use_encryption=self.use_encryption,
                     )
+
+                    # Only now is the output of the batch in the cache
+                    with self.s3_url_processing_end_record_file_path.open(mode="a") as file_stream:
+                        file_stream.writelines(f"{s3_url.split("/")[-1]}\n" for s3_url in batch)
+
                     shutil.rmtree(path=temporary_directory)
                     temporary_directory.mkdir()
 
@@ -338,14 +343,13 @@ class RemoteS3LogAccessExtractor:
     def _get_end_record_and_check_consistency(self) -> None:
         self.s3_url_processing_end_record: set[str] = set()
         s3_url_processing_record_difference: set[str] = set()
-        if (
-            self.s3_url_processing_start_record_file_path.exists()
-            and self.s3_url_processing_end_record_file_path.exists()
-        ):
+        if self.s3_url_processing_start_record_file_path.exists():
             s3_url_processing_start_record = set(self.s3_url_processing_start_record_file_path.read_text().splitlines())
-            self.s3_url_processing_end_record = set(
-                self.s3_url_processing_end_record_file_path.read_text().splitlines()
-            )
+            # A run that broke off before it finished any log leaves no end record at all
+            if self.s3_url_processing_end_record_file_path.exists():
+                self.s3_url_processing_end_record = set(
+                    self.s3_url_processing_end_record_file_path.read_text().splitlines()
+                )
             s3_url_processing_record_difference = s3_url_processing_start_record - self.s3_url_processing_end_record
         if len(s3_url_processing_record_difference) > 0:
             # IDEA: an advanced feature for the future could be looking at the timestamp of the 'started' log
@@ -473,8 +477,13 @@ class RemoteS3LogAccessExtractor:
             temporary_file_path.write_bytes(data=file_stream.read())
 
         self._run_extraction(file_path=temporary_file_path, extraction_directory=extraction_directory)
+        temporary_file_path.unlink()
 
-        if not parallel_mode and self.use_encryption and extraction_directory is not None:
+        # The output only counts once it is in the cache, so here the parent process records the end after its merge
+        if parallel_mode is True:
+            return
+
+        if self.use_encryption and extraction_directory is not None:
             _merge_dir_to_extraction(
                 source_dir=extraction_directory,
                 extraction_directory=self.extraction_directory,
@@ -482,10 +491,9 @@ class RemoteS3LogAccessExtractor:
             )
             shutil.rmtree(path=extraction_directory, ignore_errors=True)
 
-        # Record final success and cleanup
+        # Record final success
         with self.s3_url_processing_end_record_file_path.open(mode="a") as file_stream:
             file_stream.write(f"{record_key}\n")
-        temporary_file_path.unlink()
 
     def _run_extraction(self, *, file_path: pathlib.Path, extraction_directory: pathlib.Path | None = None) -> None:
         _run_awk_extraction(

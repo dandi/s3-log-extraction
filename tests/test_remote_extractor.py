@@ -187,7 +187,11 @@ def test_extract_s3_bucket_with_encryption_matches_plaintext_extraction(
 
 @pytest.mark.ai_generated
 def test_extract_s3_url_in_parallel_mode_writes_under_its_process_directory(cache_directory: pathlib.Path) -> None:
-    """A worker writes beneath its own process-ID directory, to be merged into the cache once the batch is done."""
+    """
+    A worker writes beneath its own process-ID directory, to be merged into the cache once the batch is done.
+
+    Until then the log is not extracted, so it is left out of the end record.
+    """
     extractor = RemoteS3LogAccessExtractor(cache_directory=cache_directory, use_encryption=False)
 
     extractor._extract_s3_url(s3_url=_EXAMPLE_LOG_URLS[0], enable_stop=False, parallel_mode=True)
@@ -195,7 +199,8 @@ def test_extract_s3_url_in_parallel_mode_writes_under_its_process_directory(cach
     worker_directory = extractor.temporary_directory / str(os.getpid())
     assert len(list(worker_directory.rglob(pattern="*.txt"))) > 0
     assert list(extractor.extraction_directory.rglob(pattern="*.txt")) == []
-    assert _read_record(extractor.s3_url_processing_end_record_file_path) == [_EXAMPLE_LOG_URLS[0].split("/")[-1]]
+    assert _read_record(extractor.s3_url_processing_start_record_file_path) == [_EXAMPLE_LOG_URLS[0].split("/")[-1]]
+    assert _read_record(extractor.s3_url_processing_end_record_file_path) == []
 
     shutil.rmtree(path=extractor.temporary_directory, ignore_errors=True)
 
