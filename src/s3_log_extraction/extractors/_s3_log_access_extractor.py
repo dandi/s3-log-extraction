@@ -57,8 +57,8 @@ class S3LogAccessExtractor:
         none is configured.
     excluded_ips : iterable of str, optional
         The IP addresses whose requests are dropped during extraction, so they never enter the cache.
-        Defaults to `s3_log_extraction.config.get_excluded_ips()`, the addresses listed in
-        `~/.s3-log-extraction/excluded_ips.txt`.
+        Defaults to `s3_log_extraction.config.get_excluded_ips("extraction")`, the addresses listed in
+        `excluded_ips.txt` and `excluded_ips_extraction.txt` in `~/.s3-log-extraction`.
         An explicit value replaces that default, so pass an empty list to drop nothing.
     """
 
@@ -86,7 +86,7 @@ class S3LogAccessExtractor:
 
         # TODO: does this hold after bundling?
         self._relative_script_path = pathlib.Path(__file__).parent / "_generic_extraction.awk"
-        self.excluded_ips = frozenset(excluded_ips) if excluded_ips is not None else get_excluded_ips()
+        self.excluded_ips = frozenset(excluded_ips) if excluded_ips is not None else get_excluded_ips("extraction")
         self._awk_env = {
             "EXTRACTION_DIRECTORY": str(self.extraction_directory),
             "EXCLUDED_IPS": " ".join(sorted(self.excluded_ips)),

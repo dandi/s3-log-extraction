@@ -200,9 +200,9 @@ def _extract_cli(
     Note that you should not attempt to interrupt the extraction process using Ctrl+C or pkill, as this may lead to
     incomplete data extraction. Instead, use this command to safely stop the extraction process.
 
-    Requests from the addresses listed in '~/.s3-log-extraction/excluded_ips.txt' are dropped and never enter the
-    cache.
-    Removing an address from that file does not bring back its requests. To include it again, run
+    Requests from the addresses listed in 'excluded_ips.txt' or 'excluded_ips_extraction.txt', both in
+    '~/.s3-log-extraction', are dropped and never enter the cache.
+    Removing an address from those files does not bring back its requests. To include it again, run
     'reset extraction' and then a full 'extract'.
 
     DIRECTORY : The path to the folder containing all raw S3 log files.
@@ -389,8 +389,9 @@ def _reset_excluded_cli(
     """
     Remove the records made by an excluded IP address from the extraction cache.
 
-    These are the addresses listed in '~/.s3-log-extraction/excluded_ips.txt'. Their records leave every summary
-    generated afterwards.
+    These are the addresses listed in 'excluded_ips.txt' or 'excluded_ips_extraction.txt', both in
+    '~/.s3-log-extraction'. Their records leave every summary generated afterwards. The records of an address listed
+    only in 'excluded_ips_summary.txt' are never removed.
 
     The removal is permanent. Taking an address off the excluded list later does not bring its records back, so
     un-excluding one requires 'reset extraction' followed by a new 'extract'.
@@ -400,9 +401,15 @@ def _reset_excluded_cli(
     Each affected object key is listed with its record count. The addresses themselves are not printed.
     """
     cache_path = pathlib.Path(cache_directory) if cache_directory is not None else None
-    excluded_ips = get_excluded_ips()
+    excluded_ips = get_excluded_ips("extraction")
     if not excluded_ips:
-        rich_click.echo("No excluded IP addresses are configured, so there is nothing to remove.")
+        if get_excluded_ips("summary"):
+            rich_click.echo(
+                "No IP address is excluded from extraction, so there is nothing to remove. "
+                "The addresses listed in 'excluded_ips_summary.txt' keep their records in the cache."
+            )
+        else:
+            rich_click.echo("No excluded IP addresses are configured, so there is nothing to remove.")
         return
 
     if not confirm:
@@ -571,10 +578,12 @@ def _update_summaries_cli(
     services and VPNs and the local GeoLite2 database. The database is downloaded on first use and refreshed once
     a week old, which requires the MAXMIND_ACCOUNT_ID and MAXMIND_LICENSE_KEY environment variables.
 
-    Any addresses listed in '~/.s3-log-extraction/excluded_ips.txt' are left out of every summary. Requesters in the
-    published GitHub ranges are left out of the view and requester counts only.
-    Removing an address from that file does not bring back requests that extraction already dropped. To include it
-    again, run 'reset extraction' and then a full 'extract'.
+    Any addresses listed in 'excluded_ips.txt' or 'excluded_ips_summary.txt', both in '~/.s3-log-extraction', are
+    left out of every summary. Requesters in the published GitHub ranges are left out of the view and requester
+    counts only.
+    Removing an address from 'excluded_ips_summary.txt' restores its counts at the next 'update summaries', as long
+    as its records are in the cache. Removing one from 'excluded_ips.txt' does not bring back requests that
+    extraction already dropped. To include it again, run 'reset extraction' and then a full 'extract'.
     """
     cache_path = pathlib.Path(cache_directory) if cache_directory is not None else None
     match mode:
@@ -702,17 +711,25 @@ def _validate_excluded_cli(
     """
     Scan the extraction cache for records made by an excluded IP address.
 
-    These are the addresses listed in '~/.s3-log-extraction/excluded_ips.txt'. Records extracted before an address
-    was excluded stay in the cache until they are removed.
+    These are the addresses listed in 'excluded_ips.txt' or 'excluded_ips_extraction.txt', both in
+    '~/.s3-log-extraction'. Records extracted before an address was excluded stay in the cache until they are
+    removed. An address listed only in 'excluded_ips_summary.txt' is expected to have records in the cache, so they
+    are not reported.
 
     The number of object keys scanned is printed first, so that a run shows how much of the cache it covered.
     Each object key with such records is then listed with its record count. The addresses themselves are not printed.
     The command exits with an error when any record is found, or when a directory of the cache cannot be read, so
     that a scheduled job running it fails.
     """
-    excluded_ips = get_excluded_ips()
+    excluded_ips = get_excluded_ips("extraction")
     if not excluded_ips:
-        rich_click.echo("No excluded IP addresses are configured, so there is nothing to scan for.")
+        if get_excluded_ips("summary"):
+            rich_click.echo(
+                "No IP address is excluded from extraction, so there is nothing to scan for. "
+                "The addresses listed in 'excluded_ips_summary.txt' keep their records in the cache."
+            )
+        else:
+            rich_click.echo("No excluded IP addresses are configured, so there is nothing to scan for.")
         return
 
     scan = find_excluded_ip_records(

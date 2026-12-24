@@ -1,6 +1,8 @@
 """Tests for excluding individually reviewed requesters from every summary."""
 
 import pathlib
+import traceback
+import typing
 
 import click.testing
 import pandas
@@ -20,14 +22,6 @@ _EXAMPLE_LOGS_DIRECTORY = pathlib.Path(__file__).parent / "example_logs"
 _EXAMPLE_LOG_IPS = frozenset(
     {"192.0.2.0", "192.0.2.1", "192.0.2.2", "198.51.100.0", "198.51.100.1", "203.0.113.0", "203.0.113.1"}
 )
-
-
-@pytest.fixture
-def excluded_ips_file_path(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> pathlib.Path:
-    """Point the excluded IPs file at a temporary location rather than the user's real one, without creating it."""
-    excluded_ips_file_path = tmp_path / "excluded_ips.txt"
-    monkeypatch.setattr("s3_log_extraction.config._config._EXCLUDED_IPS_FILE_PATH", excluded_ips_file_path)
-    return excluded_ips_file_path
 
 
 def _write_asset(*, asset_directory: pathlib.Path, requests: list[tuple[str, int, str]]) -> None:
@@ -78,6 +72,123 @@ def test_excluded_ips_reject_anything_but_single_addresses(
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    ("content_per_file", "expected_global_ips", "expected_extraction_ips", "expected_summary_ips"),
+    [
+        pytest.param({}, set(), set(), set(), id="no_file"),
+        pytest.param(
+            {"excluded_ips.txt": "192.0.2.0  # Reviewed\n"},
+            {"192.0.2.0"},
+            {"192.0.2.0"},
+            {"192.0.2.0"},
+            id="only_the_global_file",
+        ),
+        pytest.param(
+            {"excluded_ips_extraction.txt": "# Health checks\n\n192.0.2.1\n"},
+            set(),
+            {"192.0.2.1"},
+            set(),
+            id="only_the_extraction_file",
+        ),
+        pytest.param(
+            {"excluded_ips_summary.txt": "2001:DB8::0001  # Under review\n"},
+            set(),
+            set(),
+            {"2001:db8::1"},
+            id="only_the_summary_file",
+        ),
+        # An address listed in the global file as well as in the file of a stage is redundant, not an error
+        pytest.param(
+            {
+                "excluded_ips.txt": "192.0.2.0\n198.51.100.0\n",
+                "excluded_ips_extraction.txt": "192.0.2.1\n192.0.2.0\n",
+                "excluded_ips_summary.txt": "192.0.2.2\n198.51.100.0\n",
+            },
+            {"192.0.2.0", "198.51.100.0"},
+            {"192.0.2.0", "198.51.100.0", "192.0.2.1"},
+            {"192.0.2.0", "198.51.100.0", "192.0.2.2"},
+            id="all_files_with_an_overlap",
+        ),
+    ],
+)
+def test_excluded_ips_per_stage(
+    excluded_ips_file_path: pathlib.Path,
+    content_per_file: dict[str, str],
+    expected_global_ips: set[str],
+    expected_extraction_ips: set[str],
+    expected_summary_ips: set[str],
+) -> None:
+    """Each stage combines the global file with its own, and no stage at all reads the global file only."""
+    for file_name, content in content_per_file.items():
+        (excluded_ips_file_path.parent / file_name).write_text(content)
+
+    assert get_excluded_ips() == expected_global_ips
+    assert get_excluded_ips("extraction") == expected_extraction_ips
+    assert get_excluded_ips("summary") == expected_summary_ips
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    ("file_name", "stage"),
+    [
+        ("excluded_ips.txt", None),
+        ("excluded_ips.txt", "extraction"),
+        ("excluded_ips.txt", "summary"),
+        ("excluded_ips_extraction.txt", "extraction"),
+        ("excluded_ips_summary.txt", "summary"),
+    ],
+)
+def test_malformed_line_is_reported_without_its_content(
+    excluded_ips_file_path: pathlib.Path, file_name: str, stage: typing.Literal["extraction", "summary"] | None
+) -> None:
+    """The error names the file and the line, while no address on that line reaches the message or the traceback."""
+    for valid_file_name in ("excluded_ips.txt", "excluded_ips_extraction.txt", "excluded_ips_summary.txt"):
+        (excluded_ips_file_path.parent / valid_file_name).write_text("203.0.113.0\n")
+    malformed_file_path = excluded_ips_file_path.parent / file_name
+    malformed_file_path.write_text("203.0.113.0\n# Two on one line\n192.0.2.0 198.51.100.0\n")
+
+    with pytest.raises(ValueError, match="is not a single valid IP address") as exception_info:
+        get_excluded_ips(stage)
+
+    assert f"Line 3 of '{malformed_file_path}'" in str(exception_info.value)
+    printed_traceback = "".join(traceback.format_exception(exception_info.value))
+    for ip in ("192.0.2.0", "198.51.100.0"):
+        assert ip not in printed_traceback
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    ("malformed_file_name", "stage"),
+    [
+        ("excluded_ips_summary.txt", "extraction"),
+        ("excluded_ips_extraction.txt", "summary"),
+        ("excluded_ips_extraction.txt", None),
+        ("excluded_ips_summary.txt", None),
+    ],
+)
+def test_malformed_line_in_the_file_of_another_stage_is_not_read(
+    excluded_ips_file_path: pathlib.Path,
+    malformed_file_name: str,
+    stage: typing.Literal["extraction", "summary"] | None,
+) -> None:
+    """A mistake in the file of one stage does not stop the other stage."""
+    excluded_ips_file_path.write_text("192.0.2.0\n")
+    (excluded_ips_file_path.parent / malformed_file_name).write_text("not-an-address\n")
+
+    assert get_excluded_ips(stage) == {"192.0.2.0"}
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("stage", ["summaries", "Extraction", "global", ""])
+def test_excluded_ips_reject_an_unknown_stage(excluded_ips_file_path: pathlib.Path, stage: str) -> None:
+    """A misspelled stage is refused rather than silently excluding less than was asked for."""
+    excluded_ips_file_path.write_text("192.0.2.0\n")
+
+    with pytest.raises(ValueError, match="The stage must be 'extraction', 'summary', or `None`"):
+        get_excluded_ips(stage)  # type: ignore[arg-type]
+
+
+@pytest.mark.ai_generated
 @pytest.mark.parametrize("workers", [1, 2])
 @pytest.mark.parametrize(
     ("file_content", "excluded_ips", "expected_dropped_ips"),
@@ -115,9 +226,29 @@ def test_extraction_drops_excluded_ips(
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize("workers", [1, 2])
+def test_extraction_applies_the_extraction_set(
+    excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path, workers: int
+) -> None:
+    """Extraction drops the addresses of the global and extraction files, and keeps one listed only for summaries."""
+    excluded_ips_file_path.write_text("192.0.2.0\n")
+    excluded_ips_file_path.with_name("excluded_ips_extraction.txt").write_text("192.0.2.1\n")
+    excluded_ips_file_path.with_name("excluded_ips_summary.txt").write_text("192.0.2.0\n198.51.100.0\n")
+    cache_directory = tmp_path / "cache"
+    cache_directory.mkdir()
+
+    extractor = s3_log_extraction.extractors.S3LogAccessExtractor(cache_directory=cache_directory, use_encryption=False)
+    extractor.extract_directory(directory=_EXAMPLE_LOGS_DIRECTORY, workers=workers)
+
+    extracted_ips = frozenset(read_extracted_ips(cache_directory / "extraction", use_encryption=False))
+    assert extracted_ips == _EXAMPLE_LOG_IPS - {"192.0.2.0", "192.0.2.1"}
+
+
+@pytest.mark.ai_generated
 def test_cli_extract_drops_the_listed_ips(excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path) -> None:
-    """The ``extract`` command drops the addresses listed in the file, its only source of excluded addresses."""
-    excluded_ips_file_path.write_text("192.0.2.1\n198.51.100.0  # Reviewed mirror\n")
+    """The ``extract`` command drops the addresses listed in the files, its only source of excluded addresses."""
+    excluded_ips_file_path.write_text("192.0.2.1\n")
+    excluded_ips_file_path.with_name("excluded_ips_extraction.txt").write_text("198.51.100.0  # Reviewed mirror\n")
     cache_directory = tmp_path / "cache"
     cache_directory.mkdir()
 
@@ -233,3 +364,48 @@ def test_summaries_exclude_listed_requesters_from_every_summary(
     assert ("USA/NH" in by_region["region"].tolist()) == (not expected_is_actor_excluded)
     assert (summary_directory / "ds001" / "requester_count.tsv").read_text() == expected_number_of_requesters
     assert (summary_directory / "archive" / "requester_count.tsv").read_text() == expected_number_of_requesters
+
+
+@pytest.mark.ai_generated
+def test_summaries_apply_the_summary_set(excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path) -> None:
+    """
+    The summaries leave out the addresses of the global and summary files, and keep one listed only for extraction.
+
+    Taking the address off the summary file brings its counts back from the cache, with no new extraction.
+    """
+    # Every address makes a different power of two of requests, so a total tells which of them were counted
+    number_of_requests_per_ip = {"192.0.2.0": 1, "192.0.2.1": 2, "192.0.2.2": 4, "198.51.100.0": 8}
+    excluded_ips_file_path.write_text("192.0.2.0\n")
+    excluded_ips_file_path.with_name("excluded_ips_extraction.txt").write_text("192.0.2.1\n")
+    summary_file_path = excluded_ips_file_path.with_name("excluded_ips_summary.txt")
+    summary_file_path.write_text("192.0.2.2  # Under review\n")
+    _write_asset(
+        asset_directory=tmp_path / "extraction" / "ds001" / "first.nwb",
+        requests=[
+            ("250101000000", _DOWNLOAD, ip)
+            for ip, number_of_requests in number_of_requests_per_ip.items()
+            for _ in range(number_of_requests)
+        ],
+    )
+    region_resolver = MappingRegionResolver(
+        {ip: f"USA/Subdivision {index}" for index, ip in enumerate(number_of_requests_per_ip)}
+    )
+    summary_directory = tmp_path / "summaries"
+
+    for expected_number_of_requests, expected_number_of_requesters in [(2 + 8, "2"), (2 + 4 + 8, "3")]:
+        s3_log_extraction.summarize.generate_summaries(
+            cache_directory=tmp_path,
+            use_encryption=False,
+            region_disclosure_threshold=0,
+            region_resolver=region_resolver,
+        )
+
+        for summary_file_name in ("by_asset.tsv", "by_day.tsv", "by_region.tsv"):
+            summary = pandas.read_table(filepath_or_buffer=summary_directory / "ds001" / summary_file_name)
+            for column_name in ("bytes_sent", "number_of_requests", "number_of_downloads"):
+                assert int(summary[column_name].sum()) == expected_number_of_requests, (summary_file_name, column_name)
+        for directory_name in ("ds001", "archive"):
+            requester_count = (summary_directory / directory_name / "requester_count.tsv").read_text()
+            assert requester_count == expected_number_of_requesters, directory_name
+
+        summary_file_path.write_text("# Cleared by the review\n")

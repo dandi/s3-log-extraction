@@ -310,9 +310,9 @@ def generate_summaries(
         GeoLite2 database in the cache directory.
     excluded_ips : iterable of str, optional
         Individual addresses left out of every summary, including bytes sent, requests, downloads, views, and
-        the requester counts. Defaults to the addresses listed in ``~/.s3-log-extraction/excluded_ips.txt``,
-        which is none when that file is absent. Pass an empty iterable to exclude no address regardless of
-        that file.
+        the requester counts. Defaults to ``s3_log_extraction.config.get_excluded_ips("summary")``, the addresses
+        listed in ``excluded_ips.txt`` and ``excluded_ips_summary.txt`` in ``~/.s3-log-extraction``. That is none
+        when both files are absent. Pass an empty iterable to exclude no address regardless of those files.
     """
     if level != 0:
         message = (
@@ -326,7 +326,7 @@ def generate_summaries(
     extraction_directory.mkdir(exist_ok=True)
     summary_directory = get_cache_subdirectory(cache_directory=cache_directory, name="summaries")
 
-    excluded_ip_set = frozenset(excluded_ips) if excluded_ips is not None else get_excluded_ips()
+    excluded_ip_set = frozenset(excluded_ips) if excluded_ips is not None else get_excluded_ips("summary")
 
     owns_resolver = region_resolver is None
     if owns_resolver:

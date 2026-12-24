@@ -147,7 +147,8 @@ def remove_excluded_ip_records(
         If not provided, the configured cache directory is used.
     excluded_ips : iterable of str, optional
         The addresses whose records are removed, in canonical text form.
-        If not provided, the result of ``s3_log_extraction.config.get_excluded_ips()`` is used.
+        If not provided, the result of ``s3_log_extraction.config.get_excluded_ips("extraction")`` is used. It leaves
+        out the addresses excluded from the summaries only, whose records are meant to stay in the cache.
     use_encryption : bool, default: True
         Whether the ``ips.txt`` files of the cache are encrypted. Rewritten files keep the same form.
         Pass ``False`` for a cache written without encryption.
@@ -195,7 +196,7 @@ def remove_excluded_ip_records(
         )
         raise RuntimeError(message)
 
-    excluded_ip_set = frozenset(excluded_ips) if excluded_ips is not None else get_excluded_ips()
+    excluded_ip_set = frozenset(excluded_ips) if excluded_ips is not None else get_excluded_ips("extraction")
     if not excluded_ip_set:
         return {}
 

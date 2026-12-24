@@ -116,50 +116,96 @@ def get_base_temporary_directory() -> pathlib.Path | None:
     return base_temporary_directory
 
 
-def get_excluded_ips() -> frozenset[str]:
+def get_excluded_ips(stage: typing.Literal["extraction", "summary"] | None = None, /) -> frozenset[str]:
     """
-    Get the IP addresses whose requests are dropped at extraction and left out of every published summary.
+    Get the IP addresses whose requests are excluded at one stage, or those excluded at every stage.
 
-    The addresses are read from ``~/.s3-log-extraction/excluded_ips.txt``, which
-    is edited by hand and never written by this package. It is the only place the excluded addresses are listed.
-    It is a plain text file holding one IPv4 or IPv6 address per line. Blank lines are ignored, as is anything
-    after a ``#``, so each entry can carry a note on why it is excluded. Networks in CIDR notation are not accepted.
+    The addresses are read from three files in ``~/.s3-log-extraction``. Each file is optional, is edited by hand,
+    and is never written by this package.
 
-    Exclusion only works in one direction over time. Adding an address stops its requests from being extracted
-    from then on, and its records already in the cache can then be removed with ``s3logextraction reset excluded``.
-    Removing an address does not bring its records back, since they were never extracted or were deleted. To include
-    an address again, rerun the extraction from scratch, with ``s3logextraction reset extraction`` and then a full
-    ``s3logextraction extract``.
+    - ``excluded_ips.txt`` applies to every stage.
+    - ``excluded_ips_extraction.txt`` applies to the extraction stage only. Extraction drops the requests of the
+      listed addresses, so they never enter the cache. The extraction heuristic pre-validator skips their lines.
+      Their records already in the cache are reported by ``s3logextraction validate excluded`` and deleted by
+      ``s3logextraction reset excluded``.
+    - ``excluded_ips_summary.txt`` applies to the summary stage only. The listed addresses are left out of every
+      summary, while their requests are still extracted and their records stay in the cache.
+
+    Each stage uses ``excluded_ips.txt`` together with its own file. An address listed in both is redundant, and not
+    an error.
+
+    Every file is a plain text file holding one IPv4 or IPv6 address per line. Blank lines are ignored, as is
+    anything after a ``#``, so each entry can carry a note on why it is excluded. Networks in CIDR notation are not
+    accepted.
+
+    What happens when an address is added or removed later depends on the file.
+
+    - Removing an address from ``excluded_ips.txt`` or ``excluded_ips_extraction.txt`` does not bring its records
+      back, since they were never extracted or were deleted. To include it again, rerun the extraction from scratch,
+      with ``s3logextraction reset extraction`` and then a full ``s3logextraction extract``.
+    - Removing an address from ``excluded_ips_summary.txt`` restores its counts the next time the summaries are
+      generated, as long as its records are in the cache.
+    - An address listed only in ``excluded_ips_extraction.txt`` still counts in the summaries through any records
+      extracted before it was listed, until ``s3logextraction reset excluded`` removes them.
+    - A ``by_region.tsv`` is only rewritten when enough of its regions change at once, as described in
+      ``generate_summaries``. A change to the excluded addresses can therefore reach it later than the other summaries.
+
+    Parameters
+    ----------
+    stage : {"extraction", "summary"}, optional
+        The stage to get the excluded addresses of. If not provided, only the addresses of ``excluded_ips.txt`` are
+        returned, which are those excluded at every stage.
 
     Returns
     -------
     frozenset of str
         The listed addresses in canonical text form, which is the form the extraction cache records.
-        An empty set when the file does not exist or lists no address, in which case no requester is
+        An empty set when none of the files that apply exists or lists an address, in which case no requester is
         excluded by address.
 
     Raises
     ------
     ValueError
-        If any line holds something other than a single valid IP address.
+        If ``stage`` is not a known stage, or if any line of a file that applies holds something other than a single
+        valid IP address.
     """
-    if not _EXCLUDED_IPS_FILE_PATH.exists():
+    if stage not in (None, "extraction", "summary"):
+        message = f"\n\nThe stage must be 'extraction', 'summary', or `None`, but {stage!r} was given.\n\n"
+        raise ValueError(message)
+
+    excluded_ips = _read_excluded_ips_file(_EXCLUDED_IPS_FILE_PATH)
+    if stage is not None:
+        stage_file_path = _EXCLUDED_IPS_FILE_PATH.with_name(f"excluded_ips_{stage}.txt")
+        excluded_ips |= _read_excluded_ips_file(stage_file_path)
+
+    return excluded_ips
+
+
+def _read_excluded_ips_file(file_path: pathlib.Path, /) -> frozenset[str]:
+    """
+    Read the addresses listed in one file of excluded IPs, in canonical text form.
+
+    The error for an invalid line names the file and the line number. It leaves out what the line holds, since that
+    may be a requester address and the logs of a scheduled job can be public.
+    """
+    if not file_path.exists():
         return frozenset()
 
     canonical_ips = set()
-    for line_number, line in enumerate(_EXCLUDED_IPS_FILE_PATH.read_text().splitlines(), start=1):
+    for line_number, line in enumerate(file_path.read_text().splitlines(), start=1):
         entry = line.split("#", 1)[0].strip()
         if not entry:
             continue
         try:
             canonical_ips.add(str(ipaddress.ip_address(entry)))
-        except ValueError as exception:
+        except ValueError:
             message = (
-                f"\n\nLine {line_number} of '{_EXCLUDED_IPS_FILE_PATH}' is not a single valid IP address.\n"
+                f"\n\nLine {line_number} of '{file_path}' is not a single valid IP address.\n"
                 "Each line must hold one IPv4 or IPv6 address, optionally followed by a '#' comment. "
                 "Networks in CIDR notation are not accepted.\n\n"
             )
-            raise ValueError(message) from exception
+            # Chaining the original error would print the content of the line in the traceback
+            raise ValueError(message) from None
 
     excluded_ips = frozenset(canonical_ips)
     return excluded_ips
