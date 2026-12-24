@@ -1,5 +1,5 @@
 """
-Tests for runs that fail, through an unusable password or a merge that breaks off, and for the run that follows.
+Tests for runs that fail or are stopped, for resets that break off, and for the run that follows.
 
 A log may only count as extracted once its output is in the cache. A failure must therefore either change nothing, or
 leave records that make the next run refuse the cache until it is reset.
@@ -31,6 +31,9 @@ _every_path = pytest.mark.parametrize(
         pytest.param("remote", 1, id="remote-serial"),
         pytest.param("remote", 2, id="remote-parallel"),
     ],
+)
+_new_or_same_extractor = pytest.mark.parametrize(
+    "is_new_extractor", [pytest.param(True, id="new-extractor"), pytest.param(False, id="same-extractor")]
 )
 
 
@@ -69,6 +72,8 @@ def run_extraction(
     """
     Run an extraction of the copied logs with either extractor, one log per batch.
 
+    With ``is_new_extractor=False`` the extractor of the previous run is called again, as a repeated notebook cell does.
+
     The remote extractor downloads through ``fsspec``, which serves the logs as ``file://`` URLs just as well, so only
     the listing of the bucket is stood in for.
     """
@@ -79,6 +84,8 @@ def run_extraction(
         ),
     )
 
+    extractors: list[RemoteS3LogAccessExtractor | S3LogAccessExtractor] = []
+
     def _run_extraction(
         *,
         mode: str,
@@ -86,14 +93,18 @@ def run_extraction(
         cache_directory: pathlib.Path,
         limit: int | None = None,
         use_encryption: bool = True,
+        is_new_extractor: bool = True,
     ) -> None:
-        cache_directory.mkdir(exist_ok=True)
-        extractor_class = RemoteS3LogAccessExtractor if mode == "remote" else S3LogAccessExtractor
-        extractor = extractor_class(
-            cache_directory=cache_directory,
-            use_encryption=use_encryption,
-            base_temporary_directory=base_temporary_directory,
-        )
+        if is_new_extractor:
+            cache_directory.mkdir(exist_ok=True)
+            extractor_class = RemoteS3LogAccessExtractor if mode == "remote" else S3LogAccessExtractor
+            new_extractor = extractor_class(
+                cache_directory=cache_directory,
+                use_encryption=use_encryption,
+                base_temporary_directory=base_temporary_directory,
+            )
+            extractors.append(new_extractor)
+        extractor = extractors[-1]
         run_kwargs = {"limit": limit, "workers": workers, "batch_size": 1}
         if mode == "remote":
             extractor.extract_s3_bucket(s3_root=_S3_ROOT, inventory_directory=log_directory, **run_kwargs)
@@ -130,7 +141,7 @@ def _assert_cache_is_that_of_a_clean_run(cache_directory: pathlib.Path, /) -> No
     assert records == [log_file_names, log_file_names]
 
 
-def _set_password(monkeypatch: pytest.MonkeyPatch, password: str | None, /) -> None:
+def _set_password(*, monkeypatch: pytest.MonkeyPatch, password: str | None) -> None:
     if password is None:
         monkeypatch.delenv("S3_LOG_EXTRACTION_PASSWORD")
     else:
@@ -166,14 +177,14 @@ def test_password_problem_changes_nothing_and_a_retry_extracts_everything(
         base_temporary_directory.rmdir()
     files_before = _read_files(cache_directory)
 
-    _set_password(monkeypatch, password)
+    _set_password(monkeypatch=monkeypatch, password=password)
     with pytest.raises((OSError, ValueError), match=expected_message):
         run_extraction(mode=mode, workers=workers, cache_directory=cache_directory)
 
     assert _read_files(cache_directory) == files_before
     assert base_temporary_directory.exists() is False
 
-    _set_password(monkeypatch, _PASSWORD)
+    _set_password(monkeypatch=monkeypatch, password=_PASSWORD)
     run_extraction(mode=mode, workers=workers, cache_directory=cache_directory)
 
     _assert_cache_is_that_of_a_clean_run(cache_directory)
@@ -200,7 +211,7 @@ def test_encrypted_run_refuses_a_cache_written_without_encryption(
 
 @pytest.mark.ai_generated
 @_every_path
-@pytest.mark.parametrize("password", [None, _OTHER_PASSWORD])
+@pytest.mark.parametrize("password", [pytest.param(None, id="unset"), pytest.param(_OTHER_PASSWORD, id="wrong")])
 def test_run_with_nothing_to_extract_needs_no_password(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
@@ -214,7 +225,7 @@ def test_run_with_nothing_to_extract_needs_no_password(
     run_extraction(mode=mode, workers=workers, cache_directory=cache_directory)
     files_before = _read_files(cache_directory)
 
-    _set_password(monkeypatch, password)
+    _set_password(monkeypatch=monkeypatch, password=password)
     run_extraction(mode=mode, workers=workers, cache_directory=cache_directory)
 
     assert _read_files(cache_directory) == files_before
@@ -243,7 +254,7 @@ def test_extract_file_checks_the_password_before_writing(
     S3LogAccessExtractor(**extractor_kwargs).extract_file(file_path=first_log_file_path)
     files_before = _read_files(tmp_path)
 
-    _set_password(monkeypatch, password)
+    _set_password(monkeypatch=monkeypatch, password=password)
     with pytest.raises((OSError, ValueError), match=expected_message):
         S3LogAccessExtractor(**extractor_kwargs).extract_file(file_path=second_log_file_path)
 
@@ -253,6 +264,7 @@ def test_extract_file_checks_the_password_before_writing(
 
 @pytest.mark.ai_generated
 @_every_path
+@_new_or_same_extractor
 @pytest.mark.parametrize("number_of_logs_in_cache", [0, 1])
 def test_failed_merge_is_detected_by_the_next_run(
     monkeypatch: pytest.MonkeyPatch,
@@ -261,6 +273,7 @@ def test_failed_merge_is_detected_by_the_next_run(
     mode: str,
     workers: int,
     number_of_logs_in_cache: int,
+    is_new_extractor: bool,
 ) -> None:
     """
     A merge that breaks off half way is never taken for a finished one, on an empty cache as on one in use.
@@ -300,24 +313,26 @@ def test_failed_merge_is_detected_by_the_next_run(
     ]
     assert len(end_records) == number_of_logs_in_cache
     files_after_failure = _read_files(cache_directory)
-    with pytest.raises(ValueError, match="Record corruption from previous run detected"):
-        run_extraction(mode=mode, workers=workers, cache_directory=cache_directory)
+    with pytest.raises(ValueError, match="whose extraction started but has not finished"):
+        run_extraction(mode=mode, workers=workers, cache_directory=cache_directory, is_new_extractor=is_new_extractor)
     assert _read_files(cache_directory) == files_after_failure
 
     reset_extraction(cache_directory=cache_directory)
-    run_extraction(mode=mode, workers=workers, cache_directory=cache_directory)
+    run_extraction(mode=mode, workers=workers, cache_directory=cache_directory, is_new_extractor=is_new_extractor)
 
     _assert_cache_is_that_of_a_clean_run(cache_directory)
 
 
 @pytest.mark.ai_generated
 @_every_path
+@_new_or_same_extractor
 def test_stopped_run_is_resumed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
     run_extraction: collections.abc.Callable[..., None],
     mode: str,
     workers: int,
+    is_new_extractor: bool,
 ) -> None:
     """A stop is not a failure. The batch at hand is finished and recorded, and the next run does the rest."""
     cache_directory = tmp_path / "cache"
@@ -336,6 +351,67 @@ def test_stopped_run_is_resumed(
     records = [record_file_path.read_text() for record_file_path in (cache_directory / "records").iterdir()]
     assert [len(record.splitlines()) for record in records] == [1, 1]
 
+    run_extraction(mode=mode, workers=workers, cache_directory=cache_directory, is_new_extractor=is_new_extractor)
+
+    _assert_cache_is_that_of_a_clean_run(cache_directory)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("workers", [1, 2])
+def test_failed_download_changes_nothing_and_a_retry_extracts_everything(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    run_extraction: collections.abc.Callable[..., None],
+    workers: int,
+) -> None:
+    """A log that never arrived, such as for lack of valid credentials, was not started and asks for no reset."""
+    cache_directory = tmp_path / "cache"
+    unreachable_urls = [
+        (tmp_path / "unreachable" / log_file_path.name).as_uri() for log_file_path in _EXAMPLE_LOGS_DIRECTORY.iterdir()
+    ]
+
+    with monkeypatch.context() as context:
+        context.setattr(
+            "s3_log_extraction.extractors._remote_s3_log_access_extractor._iter_dated_s3_urls_from_local_inventory",
+            lambda *, inventory_directory, s3_root: iter([("2020-01-01", url) for url in unreachable_urls]),
+        )
+        with pytest.raises(FileNotFoundError):
+            run_extraction(mode="remote", workers=workers, cache_directory=cache_directory)
+
+    assert _read_files(cache_directory) == {}
+
+    run_extraction(mode="remote", workers=workers, cache_directory=cache_directory)
+
+    _assert_cache_is_that_of_a_clean_run(cache_directory)
+
+
+@pytest.mark.ai_generated
+@_every_path
+def test_interrupted_reset_is_detected_by_the_next_run(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    run_extraction: collections.abc.Callable[..., None],
+    mode: str,
+    workers: int,
+) -> None:
+    """What a reset deleted before it broke off never passes for extracted, though every log had been."""
+    cache_directory = tmp_path / "cache"
+    run_extraction(mode=mode, workers=workers, cache_directory=cache_directory)
+    remove_tree = shutil.rmtree
+
+    def _remove_tree_then_interrupt(path: pathlib.Path) -> None:
+        remove_tree(path=path)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as context:
+        context.setattr("s3_log_extraction.config._reset.shutil.rmtree", _remove_tree_then_interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            reset_extraction(cache_directory=cache_directory)
+
+    with pytest.raises(ValueError, match="whose extraction started but has not finished"):
+        run_extraction(mode=mode, workers=workers, cache_directory=cache_directory)
+
+    reset_extraction(cache_directory=cache_directory)
     run_extraction(mode=mode, workers=workers, cache_directory=cache_directory)
 
     _assert_cache_is_that_of_a_clean_run(cache_directory)

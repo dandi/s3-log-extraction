@@ -68,6 +68,49 @@ def _check_password(extraction_directory: pathlib.Path, /) -> None:
         raise ValueError(message) from exception
 
 
+def _read_end_record(*, start_record_file_path: pathlib.Path, end_record_file_path: pathlib.Path) -> set[str]:
+    """
+    Read which logs an extractor has finished, after checking that it finished every log it started.
+
+    Parameters
+    ----------
+    start_record_file_path : pathlib.Path
+        The record of the logs whose extraction was started. It may not exist yet.
+    end_record_file_path : pathlib.Path
+        The record of the logs whose output is in the cache. It may not exist yet.
+
+    Returns
+    -------
+    set of str
+        The keys of the finished logs.
+
+    Raises
+    ------
+    ValueError
+        If a log was started but not finished.
+    """
+    end_record: set[str] = set()
+    if not start_record_file_path.exists():
+        return end_record
+
+    # A run that broke off before it finished any log leaves no end record at all
+    if end_record_file_path.exists():
+        end_record = set(end_record_file_path.read_text().splitlines())
+    unfinished_record_keys = set(start_record_file_path.read_text().splitlines()) - end_record
+    if len(unfinished_record_keys) > 0:
+        # IDEA: an advanced feature for the future could be looking at the timestamp of the 'started' log
+        # and cleaning the entire extraction directory of entries with that date (and possibly +/- a day around it)
+        message = (
+            f"\n\nThe extraction record '{start_record_file_path}' shows a log whose extraction started but has not "
+            "finished.\n"
+            "Either an extraction is running, in which case wait for it to end, or one was interrupted, in which "
+            "case call `s3logextraction reset extraction` to clean the extraction cache and records.\n\n"
+        )
+        raise ValueError(message)
+
+    return end_record
+
+
 def _create_temporary_directory(base_temporary_directory: pathlib.Path | None, /) -> pathlib.Path:
     """
     Create a fresh, uniquely named temporary directory for an extraction run.

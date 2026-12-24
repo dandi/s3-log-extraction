@@ -21,6 +21,7 @@ from ._utils import (
     _handle_aws_credentials,
     _merge_dir_to_extraction,
     _merge_worker_output_into_extraction,
+    _read_end_record,
     _run_awk_extraction,
 )
 from ..config import (
@@ -157,6 +158,15 @@ class RemoteS3LogAccessExtractor:
             to the schema in the corresponding ``manifest.json``.  When
             omitted, log files are discovered by scanning the remote bucket
             directly, which can be very slow for large buckets.
+
+        Raises
+        ------
+        OSError
+            If the output is to be encrypted and the password is not set.
+        ValueError
+            If the AWS credentials are missing or ambiguous, or if the records show a log that was started but not
+            finished. Also if the output is to be encrypted and the password is too weak, or does not fit what the
+            cache already holds.
         """
         _handle_aws_credentials()
         max_workers = _handle_max_workers(workers=workers)
@@ -166,8 +176,11 @@ class RemoteS3LogAccessExtractor:
         if self.use_encryption and len(unprocessed_s3_urls) > 0:
             _check_password(self.extraction_directory)
 
-        # Created before any worker starts, so that every worker shares the same directory
+        # Created before any worker starts, so that every worker shares the same directory. It is emptied because an
+        # earlier call on this instance that broke off may have left output in it, which must not be merged now.
         temporary_directory = self.temporary_directory
+        shutil.rmtree(path=temporary_directory, ignore_errors=True)
+        temporary_directory.mkdir(mode=0o700)
 
         # Randomize the order of the remote files for the progress bar to be more accurate
         random.shuffle(x=unprocessed_s3_urls)
@@ -268,7 +281,7 @@ class RemoteS3LogAccessExtractor:
         Raises
         ------
         ValueError
-            If the records of a previous run are corrupted.
+            If the records show a log that was started but not finished.
         """
         unprocessed_s3_urls = list(
             self._iter_unprocessed_s3_urls(s3_root=s3_root, inventory_directory=inventory_directory)
@@ -307,7 +320,7 @@ class RemoteS3LogAccessExtractor:
         Raises
         ------
         ValueError
-            If the records of a previous run are corrupted.
+            If the records show a log that was started but not finished.
         """
         unprocessed_s3_urls = self._iter_unprocessed_s3_urls(s3_root=s3_root, inventory_directory=inventory_directory)
         has_unprocessed_s3_urls = next(unprocessed_s3_urls, None) is not None
@@ -341,24 +354,10 @@ class RemoteS3LogAccessExtractor:
         return unprocessed_s3_urls
 
     def _get_end_record_and_check_consistency(self) -> None:
-        self.s3_url_processing_end_record: set[str] = set()
-        s3_url_processing_record_difference: set[str] = set()
-        if self.s3_url_processing_start_record_file_path.exists():
-            s3_url_processing_start_record = set(self.s3_url_processing_start_record_file_path.read_text().splitlines())
-            # A run that broke off before it finished any log leaves no end record at all
-            if self.s3_url_processing_end_record_file_path.exists():
-                self.s3_url_processing_end_record = set(
-                    self.s3_url_processing_end_record_file_path.read_text().splitlines()
-                )
-            s3_url_processing_record_difference = s3_url_processing_start_record - self.s3_url_processing_end_record
-        if len(s3_url_processing_record_difference) > 0:
-            # IDEA: an advanced feature for the future could be looking at the timestamp of the 'started' log
-            # and cleaning the entire extraction directory of entries with that date (and possibly +/- a day around it)
-            message = (
-                "\nRecord corruption from previous run detected - "
-                "please call `s3logextraction reset extraction` to clean the extraction cache and records.\n\n"
-            )
-            raise ValueError(message)
+        self.s3_url_processing_end_record = _read_end_record(
+            start_record_file_path=self.s3_url_processing_start_record_file_path,
+            end_record_file_path=self.s3_url_processing_end_record_file_path,
+        )
 
     def _iter_unprocessed_s3_urls_from_local_inventory(
         self, *, inventory_directory: pathlib.Path, s3_root: str
@@ -468,13 +467,13 @@ class RemoteS3LogAccessExtractor:
 
         record_key = s3_url.split("/")[-1]
 
-        # Record the start of the extraction step
-        with self.s3_url_processing_start_record_file_path.open(mode="a") as file_stream:
-            file_stream.write(f"{record_key}\n")
-
         temporary_file_path = self.temporary_directory / s3_url.split("/")[-1]
         with fsspec.open(urlpath=s3_url, mode="rb") as file_stream:
             temporary_file_path.write_bytes(data=file_stream.read())
+
+        # Record the start of the extraction step. A failed download comes before it, so it asks for no reset.
+        with self.s3_url_processing_start_record_file_path.open(mode="a") as file_stream:
+            file_stream.write(f"{record_key}\n")
 
         self._run_extraction(file_path=temporary_file_path, extraction_directory=extraction_directory)
         temporary_file_path.unlink()

@@ -44,11 +44,11 @@ def test_extractor_reloads_completed_record(tmp_path: pathlib.Path) -> None:
 
 
 @pytest.mark.ai_generated
-def test_extractor_detects_record_corruption(tmp_path: pathlib.Path) -> None:
-    """A log that started but never finished means the extraction cache is unreliable and must be reset."""
+def test_extractor_detects_an_unfinished_log(tmp_path: pathlib.Path) -> None:
+    """A log that started but has not finished means that the extraction cache cannot be relied on."""
     _write_records(tmp_path, started=["log_a", "log_b"], ended=["log_a"])
 
-    with pytest.raises(ValueError, match="Record corruption from previous run detected"):
+    with pytest.raises(ValueError, match="whose extraction started but has not finished"):
         S3LogAccessExtractor(cache_directory=tmp_path, use_encryption=False)
 
 

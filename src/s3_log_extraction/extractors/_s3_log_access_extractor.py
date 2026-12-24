@@ -17,6 +17,7 @@ from ._utils import (
     _create_temporary_directory,
     _merge_dir_to_extraction,
     _merge_worker_output_into_extraction,
+    _read_end_record,
     _run_awk_extraction,
 )
 from ..config import (
@@ -95,24 +96,10 @@ class S3LogAccessExtractor:
         # Set once the password was found to be usable, so that extracting file by file checks it only once
         self._is_password_checked = False
 
-        self.file_processing_end_record: set[str] = set()
-        file_processing_record_difference: set[str] = set()
-        if self.file_processing_start_record_file_path.exists():
-            file_processing_start_record = set(self.file_processing_start_record_file_path.read_text().splitlines())
-            # A run that broke off before it finished any log leaves no end record at all
-            if self.file_processing_end_record_file_path.exists():
-                self.file_processing_end_record = set(
-                    self.file_processing_end_record_file_path.read_text().splitlines()
-                )
-            file_processing_record_difference = file_processing_start_record - self.file_processing_end_record
-        if len(file_processing_record_difference) > 0:
-            # IDEA: an advanced feature for the future could be looking at the timestamp of the 'started' log
-            # and cleaning the entire extraction directory of entries with that date (and possibly +/- a day around it)
-            message = (
-                "\nRecord corruption from previous run detected - "
-                "please call `s3logextraction reset extraction` to clean the extraction cache and records.\n\n"
-            )
-            raise ValueError(message)
+        self.file_processing_end_record = _read_end_record(
+            start_record_file_path=self.file_processing_start_record_file_path,
+            end_record_file_path=self.file_processing_end_record_file_path,
+        )
 
     @functools.cached_property
     def temporary_directory(self) -> pathlib.Path:
@@ -157,8 +144,37 @@ class S3LogAccessExtractor:
         workers: int = -2,
         batch_size: int = 5_000,
     ) -> None:
+        """
+        Extract every log file in a directory that has not yet been extracted.
+
+        Parameters
+        ----------
+        directory : str or pathlib.Path
+            The path to the folder containing all raw S3 log files.
+        limit : int or None, optional
+            Maximum number of files to process. If `None` (default), all unprocessed files are processed.
+        workers : int, optional
+            Number of parallel workers. Negative values use `cpu_count + workers + 1` cores (e.g. `-2` means
+            all-but-one core). Defaults to `-2`.
+        batch_size : int, optional
+            Number of log files to dispatch per batch when using multiple workers. Defaults to `5_000`.
+
+        Raises
+        ------
+        OSError
+            If the output is to be encrypted and the password is not set.
+        ValueError
+            If the records show a log that was started but not finished. Also if the output is to be encrypted and the
+            password is too weak, or does not fit what the cache already holds.
+        """
         directory = pathlib.Path(directory)
         max_workers = _handle_max_workers(workers=workers)
+
+        # Read anew, since an earlier call on this instance may have extracted logs or may have broken off
+        self.file_processing_end_record = _read_end_record(
+            start_record_file_path=self.file_processing_start_record_file_path,
+            end_record_file_path=self.file_processing_end_record_file_path,
+        )
 
         all_relative_log_paths = {
             str(file_path.relative_to(directory))
@@ -174,8 +190,11 @@ class S3LogAccessExtractor:
         if len(files_to_extract) > 0:
             self._check_password_once()
 
-        # Created before any worker starts, so that every worker shares the same directory
+        # Created before any worker starts, so that every worker shares the same directory. It is emptied because an
+        # earlier call on this instance that broke off may have left output in it, which must not be merged now.
         temporary_directory = self.temporary_directory
+        shutil.rmtree(path=temporary_directory, ignore_errors=True)
+        temporary_directory.mkdir(mode=0o700)
 
         tqdm_style_kwargs = {
             "total": len(files_to_extract),
@@ -257,8 +276,8 @@ class S3LogAccessExtractor:
             Whether to do nothing while the stop file is present. Defaults to `True`.
         parallel_mode : bool, optional
             Whether to write the output beneath `temporary_directory` instead of into the cache. The log file then
-            still has to be added to the end record by the caller, once the caller has merged that output.
-            Defaults to `False`.
+            still has to be added to the end record by the caller, once the caller has merged that output. The
+            password is not checked either. Defaults to `False`.
         log_root : pathlib.Path, optional
             The directory that the path in the records is relative to. The absolute path is recorded when omitted.
 
@@ -266,6 +285,14 @@ class S3LogAccessExtractor:
         -------
         str or None
             The key that identifies the log file in the records, or `None` if it was not extracted.
+
+        Raises
+        ------
+        OSError
+            If the output is to be encrypted and the password is not set. Not checked when `parallel_mode` is `True`.
+        ValueError
+            If the output is to be encrypted and the password is too weak, or does not fit what the cache already
+            holds. Not checked when `parallel_mode` is `True`.
         """
         if enable_stop is True and self.stop_file_path.exists() is True:
             return None

@@ -122,17 +122,17 @@ def test_extract_s3_bucket_resumes_from_the_record(
 
 
 @pytest.mark.ai_generated
-def test_extract_s3_bucket_detects_record_corruption(
+def test_extract_s3_bucket_detects_an_unfinished_log(
     cache_directory: pathlib.Path, inventory_of_example_logs: pathlib.Path
 ) -> None:
-    """A log that started but never finished means the extraction cache is unreliable and must be reset."""
+    """A log that started but has not finished means that the extraction cache cannot be relied on."""
     records_directory = cache_directory / "records"
     records_directory.mkdir()
     (records_directory / "RemoteS3LogAccessExtractor_s3-url-processing-start.txt").write_text("log_a\nlog_b\n")
     (records_directory / "RemoteS3LogAccessExtractor_s3-url-processing-end.txt").write_text("log_a\n")
     extractor = RemoteS3LogAccessExtractor(cache_directory=cache_directory, use_encryption=False)
 
-    with pytest.raises(ValueError, match="Record corruption from previous run detected"):
+    with pytest.raises(ValueError, match="whose extraction started but has not finished"):
         extractor.extract_s3_bucket(s3_root=_S3_ROOT, workers=1, inventory_directory=inventory_of_example_logs)
 
 
