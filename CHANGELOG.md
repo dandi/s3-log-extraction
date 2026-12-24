@@ -14,6 +14,10 @@
 
 - The last listing obtained from each published IP range source is saved in the `service_networks` folder of the cache directory. A source that cannot be reached is replaced by its saved copy, with a warning, for up to 30 days, so a brief outage no longer changes the region labels. `fetch_service_networks` takes the cache directory to use. ([#329](https://github.com/dandi/s3-log-extraction/pull/329))
 
+### 📝 Documentation
+
+- The README now covers what the tool is for, installation, and the main commands in the order they run. Configuration, excluded requesters, geolocation, remote extraction, enabling S3 logging, and the developer notes moved to pages under `docs/`. The install command now includes the extras the summaries need, and the encryption password step is documented. ([#333](https://github.com/dandi/s3-log-extraction/pull/333))
+
 ## v1.15.0
 
 ### ⚠️ Breaking
