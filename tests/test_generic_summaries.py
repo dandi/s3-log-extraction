@@ -182,7 +182,7 @@ def test_generate_summaries_writes_nothing_for_a_dataset_without_assets(tmpdir: 
 @pytest.mark.parametrize("missing_file_name", ["timestamps.txt", "bytes_sent.txt", "ips.txt"])
 def test_summaries_skip_an_asset_missing_the_file_they_read(tmpdir: py.path.local, missing_file_name: str) -> None:
     """
-    Each summary reads its own per-request file and passes over an asset that lacks it.
+    Each summary passes over an asset that lacks the per-request file it is made from.
 
     The summaries are reached directly here because the entry point sessionizes every asset first, which
     refuses an incomplete one before any summary sees it.
@@ -223,25 +223,18 @@ def test_summaries_skip_an_asset_missing_the_file_they_read(tmpdir: py.path.loca
                 region_resolver=MappingRegionResolver({}),
                 views_by_asset_directory={},
                 included_by_asset_directory={},
-                use_encryption=False,
+                regions_by_asset_directory={},
             )
 
     assert summary_file_path.exists() is False
 
 
 @pytest.mark.ai_generated
-def test_collect_unique_ips_without_a_resolver_keeps_every_ip_and_skips_missing_files(tmpdir: py.path.local) -> None:
-    """With no resolver to exclude services by, every IP counts, and an asset without an IP file adds none."""
+def test_collect_unique_ips_without_a_resolver_keeps_every_ip() -> None:
+    """With no resolver to exclude services by, every IP counts."""
     from s3_log_extraction.summarize._generate_summaries import _collect_unique_ips
 
-    test_dir = pathlib.Path(tmpdir)
-    asset_dir = test_dir / "asset"
-    asset_dir.mkdir()
-    (asset_dir / "ips.txt").write_text("192.0.2.1\n198.51.100.1\n192.0.2.1\n")
-    asset_dir_without_ips = test_dir / "asset_without_ips"
-    asset_dir_without_ips.mkdir()
-
-    unique_ips = _collect_unique_ips(asset_directories=[asset_dir, asset_dir_without_ips], use_encryption=False)
+    unique_ips = _collect_unique_ips(ips=["192.0.2.1", "198.51.100.1", "192.0.2.1"])
 
     assert unique_ips == {"192.0.2.1", "198.51.100.1"}
 
@@ -687,68 +680,56 @@ def test_summaries_geolocate_requesters_while_summarizing(tmpdir: py.path.local)
 
 
 @pytest.mark.ai_generated
-def test_collect_unique_ips_excludes_only_github_ips(tmpdir: py.path.local) -> None:
+def test_collect_unique_ips_excludes_only_github_ips() -> None:
     """Only GitHub IPs are excluded from the requester count; other clouds, VPNs, and unresolved IPs are not."""
     from s3_log_extraction.summarize._generate_summaries import _collect_unique_ips
 
-    asset_dir = pathlib.Path(tmpdir) / "asset"
-    asset_dir.mkdir(parents=True, exist_ok=True)
-    (asset_dir / "ips.txt").write_text(
-        "1.2.3.4\n5.6.7.8\n9.10.11.12\n13.14.15.16\n17.18.19.20\n21.22.23.24\n25.26.27.28\n29.30.31.32\n"
-    )
+    ip_to_region = {
+        "192.0.2.0": "US/California",
+        "192.0.2.1": "GitHub",
+        "192.0.2.2": "AWS/us-east-1",
+        "192.0.2.3": "VPN",
+        "192.0.2.4": "bogon",
+        "192.0.2.5": "unknown",
+        "192.0.2.6": "Azure/eastus",
+        "192.0.2.7": "GCP/us-central1",
+    }
 
-    region_resolver = MappingRegionResolver(
-        {
-            "1.2.3.4": "US/California",
-            "5.6.7.8": "GitHub",
-            "9.10.11.12": "AWS/us-east-1",
-            "13.14.15.16": "VPN",
-            "17.18.19.20": "bogon",
-            "21.22.23.24": "unknown",
-            "25.26.27.28": "Azure/eastus",
-            "29.30.31.32": "GCP/us-central1",
-        }
-    )
-
-    unique_ips = _collect_unique_ips(
-        asset_directories=[asset_dir], use_encryption=False, region_resolver=region_resolver
-    )
+    unique_ips = _collect_unique_ips(ips=list(ip_to_region), region_resolver=MappingRegionResolver(ip_to_region))
 
     assert unique_ips == {
-        "1.2.3.4",
-        "9.10.11.12",
-        "13.14.15.16",
-        "17.18.19.20",
-        "21.22.23.24",
-        "25.26.27.28",
-        "29.30.31.32",
+        "192.0.2.0",
+        "192.0.2.2",
+        "192.0.2.3",
+        "192.0.2.4",
+        "192.0.2.5",
+        "192.0.2.6",
+        "192.0.2.7",
     }
 
 
 @pytest.mark.ai_generated
-def test_summarize_dataset_requester_count_excludes_github_ips(tmpdir: py.path.local) -> None:
-    """The requester count written to disk excludes GitHub IPs."""
-    from s3_log_extraction.summarize._generate_summaries import _summarize_dataset_requester_count
-
-    asset_dir = pathlib.Path(tmpdir) / "asset"
-    asset_dir.mkdir(parents=True, exist_ok=True)
+def test_requester_counts_exclude_github_ips(tmpdir: py.path.local) -> None:
+    """The requester counts written to disk, of a dataset and of the archive, exclude GitHub IPs."""
+    test_dir = pathlib.Path(tmpdir)
     real_ips = [f"10.0.0.{index}" for index in range(60)]
     cloud_ips = [f"192.168.0.{index}" for index in range(60)]
-    (asset_dir / "ips.txt").write_text("\n".join(real_ips + cloud_ips))
+    _write_asset(
+        asset_directory=test_dir / "extraction" / "ds001" / "asset.nwb",
+        requests=[("250101000000", _STREAMING, ip) for ip in real_ips + cloud_ips],
+    )
 
     region_resolver = MappingRegionResolver(
         dict.fromkeys(real_ips, "US/California") | dict.fromkeys(cloud_ips, "GitHub")
     )
 
-    summary_file_path = pathlib.Path(tmpdir) / "requester_count.tsv"
-    _summarize_dataset_requester_count(
-        asset_directories=[asset_dir],
-        summary_file_path=summary_file_path,
-        region_resolver=region_resolver,
-        use_encryption=False,
+    s3_log_extraction.summarize.generate_summaries(
+        cache_directory=test_dir, use_encryption=False, region_resolver=region_resolver, excluded_ips=[]
     )
 
-    assert summary_file_path.read_text().strip() == "60"
+    summary_directory = test_dir / "summaries"
+    assert (summary_directory / "ds001" / "requester_count.tsv").read_text() == "60"
+    assert (summary_directory / "archive" / "requester_count.tsv").read_text() == "60"
 
 
 @pytest.mark.ai_generated
@@ -1036,6 +1017,124 @@ def test_views_are_counted_on_the_day_the_session_began(tmpdir: py.path.local) -
     assert by_day.loc["2025-01-01", "number_of_views"] == 60
     assert by_day.loc["2025-01-02", "number_of_views"] == 0  # Continuation of the session begun on the 1st
     assert by_day.loc["2025-01-03", "number_of_views"] == 60
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("download", [_STREAMING, _DOWNLOAD])
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        "2501010000zz",  # Not digits
+        "250101000000.5",  # More than the twelve digits
+        "2501010000Z",  # A time zone in place of the seconds
+        "25W011000000",  # An ISO week in place of the month and day
+        "251301000000",  # There is no thirteenth month
+        "250229000000",  # 2025 is not a leap year
+        "250101240000",  # Midnight is hour 0 and not hour 24, which would fall on the next day
+        "250101006000",  # There is no sixtieth minute
+    ],
+)
+def test_malformed_timestamps_are_refused(tmpdir: py.path.local, timestamp: str, download: int) -> None:
+    """A timestamp the extraction cannot have written stops the summaries instead of being counted on some day."""
+    test_dir = pathlib.Path(tmpdir)
+    _write_asset(
+        asset_directory=test_dir / "extraction" / "ds001" / "asset.nwb",
+        requests=[("250101000000", download, "192.0.2.0"), (timestamp, download, "192.0.2.0")],
+    )
+
+    with pytest.raises(ValueError, match=r"does not match format|unconverted data remains|must be in"):
+        s3_log_extraction.summarize.generate_summaries(
+            cache_directory=test_dir, use_encryption=False, region_resolver=MappingRegionResolver({}), excluded_ips=[]
+        )
+
+    assert list((test_dir / "summaries").rglob(pattern="*.tsv")) == []
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    ("timestamp", "expected_date"),
+    [
+        ("250101000000", "2025-01-01"),
+        ("250101235959", "2025-01-01"),
+        ("240229120000", "2024-02-29"),
+        ("201231235959", "2020-12-31"),
+    ],
+)
+def test_requests_are_counted_on_the_day_of_their_timestamp(
+    tmpdir: py.path.local, timestamp: str, expected_date: str
+) -> None:
+    """Every request is counted on its own day, up to the last second of it."""
+    test_dir = pathlib.Path(tmpdir)
+    _write_asset(
+        asset_directory=test_dir / "extraction" / "ds001" / "asset.nwb",
+        requests=[(timestamp, _STREAMING, "192.0.2.0"), (timestamp, _DOWNLOAD, "192.0.2.0")],
+    )
+
+    s3_log_extraction.summarize.generate_summaries(
+        cache_directory=test_dir, use_encryption=False, region_resolver=MappingRegionResolver({}), excluded_ips=[]
+    )
+
+    by_day = pandas.read_table(filepath_or_buffer=test_dir / "summaries" / "ds001" / "by_day.tsv")
+    assert by_day.to_dict(orient="records") == [
+        {
+            "date": expected_date,
+            "bytes_sent": 2,
+            "number_of_requests": 2,
+            "number_of_downloads": 1,
+            "number_of_views": 1,
+        }
+    ]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    ("excluded_ips", "expected_number_of_requesters"), [([], "2"), (["192.0.2.0"], "1")], ids=["none", "one"]
+)
+def test_summaries_read_the_addresses_of_an_asset_once(
+    tmpdir: py.path.local, monkeypatch: pytest.MonkeyPatch, excluded_ips: list[str], expected_number_of_requesters: str
+) -> None:
+    """Every read of an encrypted IP file derives the key again, so all summaries of a run share a single read."""
+    test_dir = pathlib.Path(tmpdir)
+    _write_asset(
+        asset_directory=test_dir / "extraction" / "ds001" / "asset.nwb",
+        requests=[("250101000000", _STREAMING, "192.0.2.0"), ("250101000001", _DOWNLOAD, "192.0.2.1")],
+    )
+
+    reader = unittest.mock.Mock(wraps=s3_log_extraction.summarize._generate_summaries._read_ips_from_file)
+    monkeypatch.setattr("s3_log_extraction.summarize._generate_summaries._read_ips_from_file", reader)
+    s3_log_extraction.summarize.generate_summaries(
+        cache_directory=test_dir,
+        use_encryption=False,
+        region_disclosure_threshold=0,
+        region_resolver=MappingRegionResolver({"192.0.2.0": "USA/CA", "192.0.2.1": "DEU/BE"}),
+        excluded_ips=excluded_ips,
+    )
+
+    assert reader.call_count == 1
+    summary_directory = test_dir / "summaries"
+    assert (summary_directory / "ds001" / "by_region.tsv").exists()
+    assert (summary_directory / "ds001" / "requester_count.tsv").read_text() == expected_number_of_requesters
+    assert (summary_directory / "archive" / "requester_count.tsv").read_text() == expected_number_of_requesters
+
+
+@pytest.mark.ai_generated
+def test_failed_region_lookup_leaves_the_summaries_of_a_dataset_unwritten(tmpdir: py.path.local) -> None:
+    """Every address is resolved before the first summary is written, so a lookup that fails writes none of them."""
+    test_dir = pathlib.Path(tmpdir)
+    # Only a download, since the views already look up the region of every streaming request
+    _write_asset(
+        asset_directory=test_dir / "extraction" / "ds001" / "asset.nwb",
+        requests=[("250101000000", _DOWNLOAD, "192.0.2.0")],
+    )
+    region_resolver = unittest.mock.Mock(spec=MappingRegionResolver)
+    region_resolver.resolve.side_effect = RuntimeError("The lookup failed.")
+
+    with pytest.raises(RuntimeError, match="The lookup failed"):
+        s3_log_extraction.summarize.generate_summaries(
+            cache_directory=test_dir, use_encryption=False, region_resolver=region_resolver, excluded_ips=[]
+        )
+
+    assert list((test_dir / "summaries").rglob(pattern="*.tsv")) == []
 
 
 @pytest.mark.ai_generated
