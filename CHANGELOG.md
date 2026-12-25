@@ -6,7 +6,7 @@
 
 - The error for an invalid line of `~/.s3-log-extraction/excluded_ips.txt` no longer repeats the content of that line in its traceback, which could put a requester address in a public log. ([#336](https://github.com/dandi/s3-log-extraction/pull/336))
 
-- A dataset whose every request comes from excluded addresses no longer keeps its earlier `by_day.tsv` and `requester_count.tsv`. The next `s3logextraction update summaries` deletes both, so the old numbers also leave the dataset and archive totals. ([#336](https://github.com/dandi/s3-log-extraction/pull/336))
+- A dataset whose every request comes from addresses excluded from the summaries no longer keeps its earlier `by_day.tsv` and `requester_count.tsv`. The next `s3logextraction update summaries` deletes both, so the old numbers also leave the dataset and archive totals. This needs its records to still be in the cache, so run it before `s3logextraction reset excluded --confirm`. ([#336](https://github.com/dandi/s3-log-extraction/pull/336))
 
 - The lookup of the Azure IP ranges by date now goes on to older dates when Microsoft's download server answers a date with any error status, rather than only with a 404. When no file is found, the message names the error the server gave. ([#332](https://github.com/dandi/s3-log-extraction/pull/332))
 

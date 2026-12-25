@@ -146,7 +146,8 @@ def get_excluded_ips(stage: typing.Literal["extraction", "summary"] | None = Non
     - Removing an address from ``excluded_ips_summary.txt`` restores its counts the next time the summaries are
       generated, as long as its records are in the cache.
     - An address listed only in ``excluded_ips_extraction.txt`` still counts in the summaries through any records
-      extracted before it was listed, until ``s3logextraction reset excluded`` removes them.
+      extracted before it was listed, until ``s3logextraction reset excluded`` removes them. The summaries of a
+      dataset that this leaves without any record are not generated again, so they stay as they were.
     - A ``by_region.tsv`` is only rewritten when enough of its regions change at once, as described in
       ``generate_summaries``. A change to the excluded addresses can therefore reach it later than the other summaries.
       It is also left as it was when no request of its dataset remains.
