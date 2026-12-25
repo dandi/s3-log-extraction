@@ -248,9 +248,11 @@ def test_cli_validate_excluded_fails_on_found_records(
             {"excluded_ips.txt": "198.51.100.1\n"},
             "Scanned 4 object keys of the extraction cache.\nNo records of the 1 excluded IP addresses were found.",
         ),
-        ({}, "No excluded IP addresses are configured"),
+        ({}, "No IP address is excluded from extraction"),
         # An address excluded from the summaries only has records in the cache, which is not a finding
         ({"excluded_ips_summary.txt": f"{_ACTOR_IP}\n"}, "No IP address is excluded from extraction"),
+        # The command does not act on the summary file, so a mistake in it does not matter here
+        ({"excluded_ips_summary.txt": "not-an-address\n"}, "No IP address is excluded from extraction"),
         (
             {"excluded_ips.txt": "198.51.100.1\n", "excluded_ips_summary.txt": f"{_ACTOR_IP}\n"},
             "Scanned 4 object keys of the extraction cache.\nNo records of the 1 excluded IP addresses were found.",

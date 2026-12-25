@@ -403,13 +403,7 @@ def _reset_excluded_cli(
     cache_path = pathlib.Path(cache_directory) if cache_directory is not None else None
     excluded_ips = get_excluded_ips("extraction")
     if not excluded_ips:
-        if get_excluded_ips("summary"):
-            rich_click.echo(
-                "No IP address is excluded from extraction, so there is nothing to remove. "
-                "The addresses listed in 'excluded_ips_summary.txt' keep their records in the cache."
-            )
-        else:
-            rich_click.echo("No excluded IP addresses are configured, so there is nothing to remove.")
+        rich_click.echo("No IP address is excluded from extraction, so there is nothing to remove.")
         return
 
     if not confirm:
@@ -582,7 +576,8 @@ def _update_summaries_cli(
     left out of every summary. Requesters in the published GitHub ranges are left out of the view and requester
     counts only.
     Removing an address from 'excluded_ips_summary.txt' restores its counts at the next 'update summaries', as long
-    as its records are in the cache. Removing one from 'excluded_ips.txt' does not bring back requests that
+    as its records are in the cache. A change to the list reaches a 'by_region.tsv' only once enough of its regions
+    change, as set by '--threshold'. Removing an address from 'excluded_ips.txt' does not bring back requests that
     extraction already dropped. To include it again, run 'reset extraction' and then a full 'extract'.
     """
     cache_path = pathlib.Path(cache_directory) if cache_directory is not None else None
@@ -723,13 +718,7 @@ def _validate_excluded_cli(
     """
     excluded_ips = get_excluded_ips("extraction")
     if not excluded_ips:
-        if get_excluded_ips("summary"):
-            rich_click.echo(
-                "No IP address is excluded from extraction, so there is nothing to scan for. "
-                "The addresses listed in 'excluded_ips_summary.txt' keep their records in the cache."
-            )
-        else:
-            rich_click.echo("No excluded IP addresses are configured, so there is nothing to scan for.")
+        rich_click.echo("No IP address is excluded from extraction, so there is nothing to scan for.")
         return
 
     scan = find_excluded_ip_records(

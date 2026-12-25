@@ -284,11 +284,12 @@ def test_cli_reset_excluded(
 @pytest.mark.parametrize(
     ("content_per_file", "extra_arguments", "expected_output"),
     [
-        ({}, ["--confirm"], "No excluded IP addresses are configured"),
+        ({}, ["--confirm"], "No IP address is excluded from extraction"),
         ({"excluded_ips.txt": "198.51.100.1\n"}, [], "No records of the 1 excluded IP addresses"),
         ({"excluded_ips.txt": "198.51.100.1\n"}, ["--confirm"], "No records of the 1 excluded IP addresses"),
         ({"excluded_ips_summary.txt": f"{_ACTOR_IP}\n"}, [], "No IP address is excluded from extraction"),
         ({"excluded_ips_summary.txt": f"{_ACTOR_IP}\n"}, ["--confirm"], "No IP address is excluded from extraction"),
+        ({"excluded_ips_summary.txt": "not-an-address\n"}, ["--confirm"], "No IP address is excluded from extraction"),
     ],
 )
 def test_cli_reset_excluded_without_records(
