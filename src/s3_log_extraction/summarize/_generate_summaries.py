@@ -185,22 +185,17 @@ def _select_included(*, values: list, included: list[bool] | None) -> list:
 
 def _collect_unique_ips(
     *,
-    asset_directories: list[pathlib.Path],
-    use_encryption: bool = True,
+    ips: list[str],
     region_resolver: RegionResolver | None = None,
     excluded_ips: frozenset[str] = frozenset(),
-    ips_by_asset_directory: dict[pathlib.Path, list[str]] | None = None,
 ) -> set[str]:
     """
-    Collect all unique IP addresses across the given asset directories.
+    Collect the unique IP addresses among the requests of an asset.
 
     Parameters
     ----------
-    asset_directories : list of pathlib.Path
-        Paths to per-asset extraction directories containing ``ips.txt`` files.
-    use_encryption : bool
-        If ``True`` (default), ``ips.txt`` files are decrypted before reading.
-        If ``False``, files are read as plaintext.
+    ips : list of str
+        The address of every request of the asset, as read from its ``ips.txt``.
     region_resolver : RegionResolver, optional
         Resolves each IP address to its region/service label, used to exclude requesters labeled ``"GitHub"`` from
         the collected set. Other cloud services (AWS, GCP, Azure) and VPNs are kept. If not provided, no exclusion
@@ -208,81 +203,41 @@ def _collect_unique_ips(
     excluded_ips : frozenset of str, optional
         Individual addresses left out of the collected set regardless of their label, as returned by
         ``get_excluded_ips``. Defaults to an empty set, which excludes nothing.
-    ips_by_asset_directory : dict of pathlib.Path to list of str, optional
-        The address of every request of each asset, for a caller that has already read the ``ips.txt`` files.
-        If not provided, the files are read here.
 
     Returns
     -------
     set of str
-        The set of unique IP addresses found across all ``ips.txt`` files, excluding any IPs labeled
-        ``"GitHub"`` and any of ``excluded_ips``.
+        The set of unique IP addresses found in ``ips``, excluding any IPs labeled ``"GitHub"`` and any of
+        ``excluded_ips``.
     """
-    unique_ips: set[str] = set()
-    for asset_directory in asset_directories:
-        if ips_by_asset_directory is not None:
-            all_ips = ips_by_asset_directory[asset_directory]
-        else:
-            full_ips_file_path = asset_directory / "ips.txt"
-            if not full_ips_file_path.exists():
-                continue
-            all_ips = _read_ips_from_file(file_path=full_ips_file_path, use_encryption=use_encryption)
-        ips = [ip for ip in all_ips if not is_excluded_ip(ip=ip, excluded_ips=excluded_ips)]
-        if region_resolver is None:
-            unique_ips.update(ips)
-        else:
-            # Other clouds (AWS, GCP, and the rest of Azure) and VPNs carry real people's sessions, so only the
-            # automated GitHub runners are left out of the count
-            unique_ips.update(ip for ip in ips if region_resolver.resolve(ip) != "GitHub")
+    unique_ips = {ip for ip in ips if not is_excluded_ip(ip=ip, excluded_ips=excluded_ips)}
+    if region_resolver is not None:
+        # Other clouds (AWS, GCP, and the rest of Azure) and VPNs carry real people's sessions, so only the
+        # automated GitHub runners are left out of the count
+        unique_ips = {ip for ip in unique_ips if region_resolver.resolve(ip) != "GitHub"}
     return unique_ips
 
 
 def _summarize_dataset_requester_count(
     *,
-    asset_directories: list[pathlib.Path],
+    unique_ips: set[str],
     summary_file_path: pathlib.Path,
-    region_resolver: RegionResolver,
-    use_encryption: bool = True,
-    excluded_ips: frozenset[str] = frozenset(),
-    unique_ips: set[str] | None = None,
 ) -> None:
     """
-    Compute and save the unique requester count for a dataset.
+    Save the unique requester count for a dataset.
 
-    Counts the number of unique IP addresses across the entire dataset (excluding GitHub IPs), and writes the value
-    to ``summary_file_path``. The addresses are collected from all ``ips.txt`` files of the given asset directories,
-    unless the caller passes them as ``unique_ips``.
+    Writes the number of ``unique_ips`` to ``summary_file_path``, or no file at all when there are none.
 
     The count is not paired with any location, so it cannot single out a requester and is written with
     its true value on every update.
 
     Parameters
     ----------
-    asset_directories : list of pathlib.Path
-        Paths to the per-asset extraction directories containing ``ips.txt`` files.
+    unique_ips : set of str
+        The unique addresses of the entire dataset, as collected by ``_collect_unique_ips`` from each of its assets.
     summary_file_path : pathlib.Path
         Destination file where the count (as a string) will be written.
-    region_resolver : RegionResolver
-        Resolves each IP address to its region/service label, used to exclude GitHub IPs from the requester
-        count.
-    use_encryption : bool
-        If ``True`` (default), ``ips.txt`` files are decrypted before reading.
-        If ``False``, files are read as plaintext.
-    excluded_ips : frozenset of str, optional
-        Individual addresses left out of the requester count, as returned by ``get_excluded_ips``.
-        Defaults to an empty set, which excludes nothing.
-    unique_ips : set of str, optional
-        The unique addresses of the dataset, as returned by ``_collect_unique_ips`` with the arguments above.
-        If not provided, they are collected here.
     """
-    if unique_ips is None:
-        unique_ips = _collect_unique_ips(
-            asset_directories=asset_directories,
-            use_encryption=use_encryption,
-            region_resolver=region_resolver,
-            excluded_ips=excluded_ips,
-        )
-
     if not unique_ips:
         return
 
@@ -415,6 +370,9 @@ def _summarize_dataset(
 
     Decrypting an ``ips.txt`` takes far longer than anything else done with it, so each is read once here and all that
     the summaries need from it is derived together. The full list of addresses is held for one asset at a time.
+
+    Every address is also resolved here, before the first summary is written, so that a lookup that fails leaves all
+    summaries of the dataset as they were.
     """
     views_by_asset_directory: dict[pathlib.Path, list[tuple[str, str]]] = {}
     included_by_asset_directory: dict[pathlib.Path, list[bool]] = {}
@@ -447,12 +405,7 @@ def _summarize_dataset(
         regions_by_asset_directory[asset_directory] = [
             region_resolver.resolve(ip) for ip in _select_included(values=ips, included=included)
         ]
-        unique_ips |= _collect_unique_ips(
-            asset_directories=[asset_directory],
-            region_resolver=region_resolver,
-            excluded_ips=excluded_ips,
-            ips_by_asset_directory={asset_directory: ips},
-        )
+        unique_ips |= _collect_unique_ips(ips=ips, region_resolver=region_resolver, excluded_ips=excluded_ips)
 
     _summarize_dataset_by_day(
         asset_directories=asset_directories,
@@ -474,17 +427,12 @@ def _summarize_dataset(
         region_resolver=region_resolver,
         views_by_asset_directory=views_by_asset_directory,
         included_by_asset_directory=included_by_asset_directory,
-        use_encryption=use_encryption,
-        region_disclosure_threshold=region_disclosure_threshold,
         regions_by_asset_directory=regions_by_asset_directory,
+        region_disclosure_threshold=region_disclosure_threshold,
     )
     _summarize_dataset_requester_count(
-        asset_directories=asset_directories,
-        summary_file_path=summary_directory / dataset_id / "requester_count.tsv",
-        region_resolver=region_resolver,
-        use_encryption=use_encryption,
-        excluded_ips=excluded_ips,
         unique_ips=unique_ips,
+        summary_file_path=summary_directory / dataset_id / "requester_count.tsv",
     )
     return unique_ips
 
@@ -664,11 +612,10 @@ def _summarize_dataset_by_region(
     region_resolver: RegionResolver,
     views_by_asset_directory: dict[pathlib.Path, list[tuple[str, str]]],
     included_by_asset_directory: dict[pathlib.Path, list[bool]],
-    use_encryption: bool = True,
+    regions_by_asset_directory: dict[pathlib.Path, list[str]],
     region_disclosure_threshold: int = REGION_DISCLOSURE_THRESHOLD,
-    regions_by_asset_directory: dict[pathlib.Path, list[str]] | None = None,
 ) -> None:
-    # `regions_by_asset_directory` holds one label per request that is kept. Without it, `ips.txt` is read here
+    # `regions_by_asset_directory` holds one label per request that is kept
     all_regions = []
     all_bytes_sent = []
     all_downloads = []
@@ -687,12 +634,7 @@ def _summarize_dataset_by_region(
 
         included = included_by_asset_directory.get(asset_directory)
 
-        if regions_by_asset_directory is not None:
-            regions = regions_by_asset_directory[asset_directory]
-        else:
-            full_ips = _read_ips_from_file(file_path=full_ips_file_path, use_encryption=use_encryption)
-            regions = [region_resolver.resolve(ip) for ip in _select_included(values=full_ips, included=included)]
-        all_regions.extend(regions)
+        all_regions.extend(regions_by_asset_directory[asset_directory])
 
         bytes_sent_file_path = asset_directory / "bytes_sent.txt"
         bytes_sent = _read_integers_from_file(bytes_sent_file_path)
