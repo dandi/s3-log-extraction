@@ -229,7 +229,8 @@ def _summarize_dataset_requester_count(
     ``summary_file_path``.
 
     The count is not paired with any location, so it cannot single out a requester and is written with
-    its true value on every update.
+    its true value on every update. Without any requester to count, no file is written and one from an earlier
+    run is deleted.
 
     Parameters
     ----------
@@ -255,6 +256,7 @@ def _summarize_dataset_requester_count(
     )
 
     if not unique_ips:
+        summary_file_path.unlink(missing_ok=True)
         return
 
     summary_file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -476,7 +478,7 @@ def _assemble_activity_summary(
     -------
     pandas.DataFrame or None
         The assembled summary, or ``None`` when there was nothing to aggregate, in which case the caller
-        writes no file at all.
+        writes no file at all. The by-day summary of an earlier run is then deleted, while a by-region one is kept.
     """
     summarized_activity: collections.defaultdict[str, int] = collections.defaultdict(int)
     number_of_requests: collections.defaultdict[str, int] = collections.defaultdict(int)
@@ -548,6 +550,7 @@ def _summarize_dataset_by_day(
         key_column_name="date",
     )
     if summary_table is None:
+        summary_file_path.unlink(missing_ok=True)
         return
 
     summary_file_path.parent.mkdir(parents=True, exist_ok=True)

@@ -118,7 +118,7 @@ def get_base_temporary_directory() -> pathlib.Path | None:
 
 def get_excluded_ips(stage: typing.Literal["extraction", "summary"] | None = None, /) -> frozenset[str]:
     """
-    Get the IP addresses whose requests are excluded at one stage, or those excluded at every stage.
+    Get the IP addresses whose requests are excluded at one stage, or only those listed in ``excluded_ips.txt``.
 
     The addresses are read from three files in ``~/.s3-log-extraction``. Each file is optional, is edited by hand,
     and is never written by this package.
@@ -149,12 +149,13 @@ def get_excluded_ips(stage: typing.Literal["extraction", "summary"] | None = Non
       extracted before it was listed, until ``s3logextraction reset excluded`` removes them.
     - A ``by_region.tsv`` is only rewritten when enough of its regions change at once, as described in
       ``generate_summaries``. A change to the excluded addresses can therefore reach it later than the other summaries.
+      It is also left as it was when no request of its dataset remains.
 
     Parameters
     ----------
     stage : {"extraction", "summary"}, optional
         The stage to get the excluded addresses of. If not provided, only the addresses of ``excluded_ips.txt`` are
-        returned, which are those excluded at every stage.
+        returned.
 
     Returns
     -------

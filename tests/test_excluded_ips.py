@@ -1,5 +1,7 @@
 """Tests for excluding individually reviewed requesters from every summary."""
 
+import io
+import json
 import pathlib
 import traceback
 import typing
@@ -409,3 +411,49 @@ def test_summaries_apply_the_summary_set(excluded_ips_file_path: pathlib.Path, t
             assert requester_count == expected_number_of_requesters, directory_name
 
         summary_file_path.write_text("# Cleared by the review\n")
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("file_name", ["excluded_ips.txt", "excluded_ips_summary.txt"])
+def test_summaries_drop_the_old_counts_of_a_dataset_left_without_requests(
+    excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path, file_name: str
+) -> None:
+    """
+    Excluding the only requester of a dataset that was summarized before takes its counts out of every total.
+
+    Only its by-region summary stays as it was. Taking the address off the list brings everything back.
+    """
+    for dataset_id, ip in [("ds001", _ACTOR_IP), ("ds002", _OTHER_IPS[0])]:
+        _write_asset(
+            asset_directory=tmp_path / "extraction" / dataset_id / "first.nwb",
+            requests=[("250101000000", _DOWNLOAD, ip)],
+        )
+    region_resolver = MappingRegionResolver({_ACTOR_IP: "USA/NH", _OTHER_IPS[0]: "USA/CA"})
+    summary_directory = tmp_path / "summaries"
+
+    summaries_per_run = []
+    for file_content in ("", f"{_ACTOR_IP}\n", ""):
+        (excluded_ips_file_path.parent / file_name).write_text(file_content)
+        s3_log_extraction.summarize.generate_summaries(
+            cache_directory=tmp_path,
+            use_encryption=False,
+            region_disclosure_threshold=0,
+            region_resolver=region_resolver,
+        )
+        s3_log_extraction.summarize.generate_all_dataset_totals(cache_directory=tmp_path)
+        s3_log_extraction.summarize.generate_archive_summaries(cache_directory=tmp_path, region_disclosure_threshold=0)
+        summaries_per_run.append(
+            {
+                file_path.relative_to(summary_directory).as_posix(): file_path.read_text()
+                for file_path in summary_directory.rglob(pattern="*.*")
+            }
+        )
+    before, excluded, restored = summaries_per_run
+
+    assert before.keys() - excluded.keys() == {"ds001/by_day.tsv", "ds001/requester_count.tsv"}
+    assert json.loads(excluded["totals.json"]).keys() == {"ds002"}
+    archive_by_day = pandas.read_table(filepath_or_buffer=io.StringIO(excluded["archive/by_day.tsv"]))
+    assert int(archive_by_day["number_of_requests"].sum()) == 1
+    assert excluded["archive/requester_count.tsv"] == "1"
+    assert excluded["ds001/by_region.tsv"] == before["ds001/by_region.tsv"]
+    assert restored == before
