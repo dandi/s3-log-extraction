@@ -88,6 +88,26 @@ def test_extract_s3_bucket_matches_expected_output(
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize("workers", [1, 2])
+def test_extract_s3_bucket_applies_the_extraction_set(
+    cache_directory: pathlib.Path,
+    inventory_of_example_logs: pathlib.Path,
+    excluded_ips_file_path: pathlib.Path,
+    workers: int,
+) -> None:
+    """Extraction drops the addresses of the global and extraction files, and keeps one listed only for summaries."""
+    excluded_ips_file_path.write_text("192.0.2.0\n")
+    excluded_ips_file_path.with_name("excluded_ips_extraction.txt").write_text("192.0.2.1\n")
+    excluded_ips_file_path.with_name("excluded_ips_summary.txt").write_text("192.0.2.0\n198.51.100.0\n")
+
+    extractor = RemoteS3LogAccessExtractor(cache_directory=cache_directory, use_encryption=False)
+    extractor.extract_s3_bucket(s3_root=_S3_ROOT, workers=workers, inventory_directory=inventory_of_example_logs)
+
+    extracted_ips = set(read_extracted_ips(cache_directory / "extraction", use_encryption=False))
+    assert extracted_ips == {"192.0.2.2", "198.51.100.0", "198.51.100.1", "203.0.113.0", "203.0.113.1"}
+
+
+@pytest.mark.ai_generated
 @pytest.mark.parametrize("limit", [1, 2])
 def test_extract_s3_bucket_respects_limit(
     cache_directory: pathlib.Path, inventory_of_example_logs: pathlib.Path, limit: int

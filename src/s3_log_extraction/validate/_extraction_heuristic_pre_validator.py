@@ -18,7 +18,7 @@ class ExtractionHeuristicPreValidator(BaseValidator):
     ----------
     excluded_ips : iterable of str, optional
         The IP addresses whose lines are skipped by the check, matching what extraction drops.
-        Defaults to `s3_log_extraction.config.get_excluded_ips()`.
+        Defaults to `s3_log_extraction.config.get_excluded_ips("extraction")`, the same addresses.
     """
 
     tqdm_description = "Pre-validating extraction heuristic"
@@ -28,7 +28,7 @@ class ExtractionHeuristicPreValidator(BaseValidator):
 
     # TODO: parallelize
     def __init__(self, excluded_ips: collections.abc.Iterable[str] | None = None, /) -> None:
-        self.excluded_ips = frozenset(excluded_ips) if excluded_ips is not None else get_excluded_ips()
+        self.excluded_ips = frozenset(excluded_ips) if excluded_ips is not None else get_excluded_ips("extraction")
 
         # TODO: does this hold after bundling?
         self._relative_awk_script_path = (

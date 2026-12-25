@@ -21,14 +21,6 @@ _OTHER_IP = "192.0.2.0"
 _ANOTHER_IP = "203.0.113.0"
 
 
-@pytest.fixture
-def excluded_ips_file_path(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> pathlib.Path:
-    """Point the excluded IPs file at a temporary location rather than the user's real one, without creating it."""
-    excluded_ips_file_path = tmp_path / "excluded_ips.txt"
-    monkeypatch.setattr("s3_log_extraction.config._config._EXCLUDED_IPS_FILE_PATH", excluded_ips_file_path)
-    return excluded_ips_file_path
-
-
 def _write_object_key(*, object_key_directory: pathlib.Path, ips: list[str], use_encryption: bool = False) -> None:
     """Write the line-aligned per-request files of one object key, with one request per address."""
     object_key_directory.mkdir(parents=True, exist_ok=True)
@@ -135,16 +127,28 @@ def test_find_excluded_ip_records_decrypts_the_cache(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    ("file_name", "expected_records"),
+    [
+        ("excluded_ips.txt", {"ds000001/sub-01/data.nii.gz": {_SECOND_ACTOR_IP: 1}}),
+        ("excluded_ips_extraction.txt", {"ds000001/sub-01/data.nii.gz": {_SECOND_ACTOR_IP: 1}}),
+        # The records of an address excluded from the summaries only are meant to be in the cache
+        ("excluded_ips_summary.txt", {}),
+    ],
+)
 def test_find_excluded_ip_records_defaults_to_the_configured_addresses(
-    excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path
+    excluded_ips_file_path: pathlib.Path,
+    tmp_path: pathlib.Path,
+    file_name: str,
+    expected_records: dict[str, dict[str, int]],
 ) -> None:
-    """Without explicit addresses, those listed in the excluded IPs file are looked for."""
-    excluded_ips_file_path.write_text(f"{_SECOND_ACTOR_IP}  # Reviewed\n")
+    """Without explicit addresses, those excluded from extraction are looked for."""
+    (excluded_ips_file_path.parent / file_name).write_text(f"{_SECOND_ACTOR_IP}  # Reviewed\n")
     _write_cache(cache_directory=tmp_path)
 
     scan = find_excluded_ip_records(cache_directory=tmp_path, use_encryption=False, workers=1)
 
-    assert scan.records == {"ds000001/sub-01/data.nii.gz": {_SECOND_ACTOR_IP: 1}}
+    assert scan.records == expected_records
 
 
 @pytest.mark.ai_generated
@@ -205,11 +209,12 @@ def test_unreadable_directory_is_refused(
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize("file_name", ["excluded_ips.txt", "excluded_ips_extraction.txt"])
 def test_cli_validate_excluded_fails_on_found_records(
-    excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path
+    excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path, file_name: str
 ) -> None:
     """Found records are listed per object key and fail the command, without printing the addresses."""
-    excluded_ips_file_path.write_text(f"{_ACTOR_IP}\n198.51.100.1\n{_SECOND_ACTOR_IP}\n")
+    (excluded_ips_file_path.parent / file_name).write_text(f"{_ACTOR_IP}\n198.51.100.1\n{_SECOND_ACTOR_IP}\n")
     _write_cache(cache_directory=tmp_path)
 
     result = click.testing.CliRunner().invoke(
@@ -237,21 +242,32 @@ def test_cli_validate_excluded_fails_on_found_records(
 
 @pytest.mark.ai_generated
 @pytest.mark.parametrize(
-    ("file_content", "expected_output"),
+    ("content_per_file", "expected_output"),
     [
         (
-            "198.51.100.1\n",
+            {"excluded_ips.txt": "198.51.100.1\n"},
             "Scanned 4 object keys of the extraction cache.\nNo records of the 1 excluded IP addresses were found.",
         ),
-        (None, "No excluded IP addresses are configured"),
+        ({}, "No IP address is excluded from extraction"),
+        # An address excluded from the summaries only has records in the cache, which is not a finding
+        ({"excluded_ips_summary.txt": f"{_ACTOR_IP}\n"}, "No IP address is excluded from extraction"),
+        # The command does not act on the summary file, so a mistake in it does not matter here
+        ({"excluded_ips_summary.txt": "not-an-address\n"}, "No IP address is excluded from extraction"),
+        (
+            {"excluded_ips.txt": "198.51.100.1\n", "excluded_ips_summary.txt": f"{_ACTOR_IP}\n"},
+            "Scanned 4 object keys of the extraction cache.\nNo records of the 1 excluded IP addresses were found.",
+        ),
     ],
 )
 def test_cli_validate_excluded_passes_without_found_records(
-    excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path, file_content: str | None, expected_output: str
+    excluded_ips_file_path: pathlib.Path,
+    tmp_path: pathlib.Path,
+    content_per_file: dict[str, str],
+    expected_output: str,
 ) -> None:
-    """A cache without records of an excluded address, or no excluded address at all, passes with a short note."""
-    if file_content is not None:
-        excluded_ips_file_path.write_text(file_content)
+    """A cache without records of an address excluded from extraction, or no such address, passes with a short note."""
+    for file_name, content in content_per_file.items():
+        (excluded_ips_file_path.parent / file_name).write_text(content)
     _write_cache(cache_directory=tmp_path)
 
     result = click.testing.CliRunner().invoke(
@@ -261,3 +277,4 @@ def test_cli_validate_excluded_passes_without_found_records(
 
     assert result.exit_code == 0, result.output
     assert expected_output in result.output
+    assert _ACTOR_IP not in result.output

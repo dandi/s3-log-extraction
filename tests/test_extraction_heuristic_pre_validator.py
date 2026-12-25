@@ -14,18 +14,18 @@ from s3_log_extraction.validate._extraction_heuristic_pre_validator import (
 @pytest.mark.parametrize(
     ("excluded_ips", "expected_excluded_ips"),
     [
-        pytest.param(None, frozenset({"192.0.2.1"}), id="defaults_to_configured_excluded_ips"),
+        pytest.param(None, frozenset({"192.0.2.1", "192.0.2.2"}), id="defaults_to_configured_extraction_set"),
         pytest.param([], frozenset(), id="empty_overrides_configured_excluded_ips"),
         pytest.param(["198.51.100.2"], frozenset({"198.51.100.2"}), id="explicit_overrides_configured_excluded_ips"),
     ],
 )
 def test_excluded_ips_source(
-    monkeypatch: pytest.MonkeyPatch, excluded_ips: list[str] | None, expected_excluded_ips: frozenset[str]
+    excluded_ips_file_path: pathlib.Path, excluded_ips: list[str] | None, expected_excluded_ips: frozenset[str]
 ) -> None:
-    monkeypatch.setattr(
-        "s3_log_extraction.validate._extraction_heuristic_pre_validator.get_excluded_ips",
-        lambda: frozenset({"192.0.2.1"}),
-    )
+    """The default is the set that extraction drops, which leaves out an address listed only for the summaries."""
+    excluded_ips_file_path.write_text("192.0.2.1\n")
+    excluded_ips_file_path.with_name("excluded_ips_extraction.txt").write_text("192.0.2.2\n")
+    excluded_ips_file_path.with_name("excluded_ips_summary.txt").write_text("192.0.2.3\n")
 
     validator = ExtractionHeuristicPreValidator(excluded_ips)
     assert validator.excluded_ips == expected_excluded_ips

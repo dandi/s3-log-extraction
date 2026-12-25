@@ -4,6 +4,10 @@
 
 ### 🐛 Bug Fix
 
+- The error for an invalid line of `~/.s3-log-extraction/excluded_ips.txt` no longer repeats the content of that line in its traceback, which could put a requester address in a public log. ([#336](https://github.com/dandi/s3-log-extraction/pull/336))
+
+- A dataset whose every request comes from addresses excluded from the summaries no longer keeps its earlier `by_day.tsv` and `requester_count.tsv`. The next `s3logextraction update summaries` deletes both, so the old numbers also leave the dataset and archive totals. This needs its records to still be in the cache, so run it before `s3logextraction reset excluded --confirm`. ([#336](https://github.com/dandi/s3-log-extraction/pull/336))
+
 - The lookup of the Azure IP ranges by date now goes on to older dates when Microsoft's download server answers a date with any error status, rather than only with a 404. When no file is found, the message names the error the server gave. ([#332](https://github.com/dandi/s3-log-extraction/pull/332))
 
 - A token set in the `GITHUB_TOKEN` environment variable is now sent with the request for the GitHub IP ranges, and with no other request, so that the GitHub API's limit of 60 unauthenticated requests an hour per IP address no longer leaves those ranges out on shared CI machines. ([#330](https://github.com/dandi/s3-log-extraction/pull/330))
@@ -11,6 +15,8 @@
 - The Azure IP ranges are now found directly on Microsoft's download server, by the dates of recent weekly files, instead of through a download page whose bot protection at times turns away CI and cloud machines. The page is only read when no dated file turns up. ([#329](https://github.com/dandi/s3-log-extraction/pull/329))
 
 ### 🚀 Enhancement
+
+- Addresses can now be excluded at one stage only. Those listed in `~/.s3-log-extraction/excluded_ips_summary.txt` are left out of the summaries while their records stay in the cache, so the decision can be undone without a new extraction. Those in `excluded_ips_extraction.txt` are only dropped at extraction. `excluded_ips.txt` still applies to every stage, and `config.get_excluded_ips` takes the stage to read. ([#336](https://github.com/dandi/s3-log-extraction/pull/336))
 
 - The last listing obtained from each published IP range source is saved in the `service_networks` folder of the cache directory. A source that cannot be reached is replaced by its saved copy, with a warning, for up to 30 days, so a brief outage no longer changes the region labels. `fetch_service_networks` takes the cache directory to use. ([#329](https://github.com/dandi/s3-log-extraction/pull/329))
 

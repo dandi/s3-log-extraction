@@ -73,6 +73,19 @@ def use_mocked_region_resolver(
     return mocked_region_resolver
 
 
+@pytest.fixture
+def excluded_ips_file_path(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> pathlib.Path:
+    """
+    Point the excluded IPs file at a temporary location rather than the user's real one, without creating it.
+
+    The files of a single stage, `excluded_ips_extraction.txt` and `excluded_ips_summary.txt`, are read from the
+    folder that holds this one, so they are redirected along with it.
+    """
+    excluded_ips_file_path = tmp_path / "excluded_ips.txt"
+    monkeypatch.setattr("s3_log_extraction.config._config._EXCLUDED_IPS_FILE_PATH", excluded_ips_file_path)
+    return excluded_ips_file_path
+
+
 def read_extracted_ips(extraction_directory: pathlib.Path, *, use_encryption: bool) -> list[str]:
     """Collect every IP address recorded across the `ips.txt` files of an extraction directory."""
     return [

@@ -23,14 +23,6 @@ _EMPTY_KEY = "ds000002/empty.txt"
 _ONLY_ACTOR_KEY = "ds000003/sub-01/only.json"
 
 
-@pytest.fixture
-def excluded_ips_file_path(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> pathlib.Path:
-    """Point the excluded IPs file at a temporary location rather than the user's real one, without creating it."""
-    excluded_ips_file_path = tmp_path / "excluded_ips.txt"
-    monkeypatch.setattr("s3_log_extraction.config._config._EXCLUDED_IPS_FILE_PATH", excluded_ips_file_path)
-    return excluded_ips_file_path
-
-
 def _write_object_key(*, object_key_directory: pathlib.Path, ips: list[str], use_encryption: bool = False) -> None:
     """
     Write the line-aligned per-request files of one object key, with one request per address.
@@ -134,16 +126,42 @@ def test_remove_excluded_ip_records_keeps_the_cache_encrypted(
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize("file_name", ["excluded_ips.txt", "excluded_ips_extraction.txt"])
 def test_remove_excluded_ip_records_defaults_to_the_configured_addresses(
-    excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path
+    excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path, file_name: str
 ) -> None:
-    """Without explicit addresses, those of the configured sources are removed."""
-    excluded_ips_file_path.write_text(f"{_SECOND_ACTOR_IP}  # Reviewed\n")
+    """Without explicit addresses, those excluded from extraction are removed."""
+    (excluded_ips_file_path.parent / file_name).write_text(f"{_SECOND_ACTOR_IP}  # Reviewed\n")
     _write_cache(cache_directory=tmp_path)
 
     records = remove_excluded_ip_records(cache_directory=tmp_path, use_encryption=False, workers=1)
 
     assert records == {_DATA_KEY: {_SECOND_ACTOR_IP: 1}, _ONLY_ACTOR_KEY: {_SECOND_ACTOR_IP: 1}}
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("global_file_content", [None, "198.51.100.1\n"])
+def test_records_excluded_from_the_summaries_only_are_never_removed(
+    excluded_ips_file_path: pathlib.Path, tmp_path: pathlib.Path, global_file_content: str | None
+) -> None:
+    """The removal is permanent, so neither the function nor the command touches a file of a summary-only address."""
+    if global_file_content is not None:
+        excluded_ips_file_path.write_text(global_file_content)
+    excluded_ips_file_path.with_name("excluded_ips_summary.txt").write_text(f"{_ACTOR_IP}\n{_SECOND_ACTOR_IP}\n")
+    _write_cache(cache_directory=tmp_path)
+    extraction_directory = tmp_path / "extraction"
+    original_content = {path: path.read_bytes() for path in extraction_directory.rglob(pattern="*") if path.is_file()}
+
+    records = remove_excluded_ip_records(cache_directory=tmp_path, use_encryption=False, workers=1)
+    result = click.testing.CliRunner().invoke(
+        s3_log_extraction.s3logextraction_cli,
+        ["reset", "excluded", "--cache", str(tmp_path), "--encryption", "false", "--workers", "1", "--confirm"],
+    )
+
+    content = {path: path.read_bytes() for path in extraction_directory.rglob(pattern="*") if path.is_file()}
+    assert records == {}
+    assert result.exit_code == 0, result.output
+    assert content == original_content
 
 
 @pytest.mark.ai_generated
@@ -207,6 +225,7 @@ def test_remove_excluded_ip_records_refuses_a_misaligned_object_key(tmp_path: pa
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize("file_name", ["excluded_ips.txt", "excluded_ips_extraction.txt"])
 @pytest.mark.parametrize(
     ("extra_arguments", "expected_output", "expected_remaining_records"),
     [
@@ -221,12 +240,13 @@ def test_remove_excluded_ip_records_refuses_a_misaligned_object_key(tmp_path: pa
 def test_cli_reset_excluded(
     excluded_ips_file_path: pathlib.Path,
     tmp_path: pathlib.Path,
+    file_name: str,
     extra_arguments: list[str],
     expected_output: str,
     expected_remaining_records: dict[str, dict[str, int]],
 ) -> None:
     """The records are only listed without '--confirm' and removed with it, without printing the addresses."""
-    excluded_ips_file_path.write_text(f"{_ACTOR_IP}\n{_ANOTHER_IP}\n")
+    (excluded_ips_file_path.parent / file_name).write_text(f"{_ACTOR_IP}\n{_ANOTHER_IP}\n")
     _write_object_key(
         object_key_directory=tmp_path / "extraction" / _DATA_KEY, ips=[_OTHER_IP, _ACTOR_IP, _ACTOR_IP, _ANOTHER_IP]
     )
@@ -262,27 +282,26 @@ def test_cli_reset_excluded(
 
 @pytest.mark.ai_generated
 @pytest.mark.parametrize(
-    ("file_content", "extra_arguments", "expected_output"),
+    ("content_per_file", "extra_arguments", "expected_output"),
     [
-        (None, ["--confirm"], "No excluded IP addresses are configured"),
-        ("198.51.100.1\n", [], "No records of the 1 excluded IP addresses"),
-        (
-            "198.51.100.1\n",
-            ["--confirm"],
-            "No records of the 1 excluded IP addresses",
-        ),
+        ({}, ["--confirm"], "No IP address is excluded from extraction"),
+        ({"excluded_ips.txt": "198.51.100.1\n"}, [], "No records of the 1 excluded IP addresses"),
+        ({"excluded_ips.txt": "198.51.100.1\n"}, ["--confirm"], "No records of the 1 excluded IP addresses"),
+        ({"excluded_ips_summary.txt": f"{_ACTOR_IP}\n"}, [], "No IP address is excluded from extraction"),
+        ({"excluded_ips_summary.txt": f"{_ACTOR_IP}\n"}, ["--confirm"], "No IP address is excluded from extraction"),
+        ({"excluded_ips_summary.txt": "not-an-address\n"}, ["--confirm"], "No IP address is excluded from extraction"),
     ],
 )
 def test_cli_reset_excluded_without_records(
     excluded_ips_file_path: pathlib.Path,
     tmp_path: pathlib.Path,
-    file_content: str | None,
+    content_per_file: dict[str, str],
     extra_arguments: list[str],
     expected_output: str,
 ) -> None:
-    """With no excluded address, or none with a record in the cache, the command passes and changes nothing."""
-    if file_content is not None:
-        excluded_ips_file_path.write_text(file_content)
+    """With no address excluded from extraction, or none with a record in the cache, the command changes nothing."""
+    for file_name, content in content_per_file.items():
+        (excluded_ips_file_path.parent / file_name).write_text(content)
     _write_cache(cache_directory=tmp_path)
 
     result = click.testing.CliRunner().invoke(
@@ -292,4 +311,5 @@ def test_cli_reset_excluded_without_records(
 
     assert result.exit_code == 0, result.output
     assert expected_output in result.output
+    assert _ACTOR_IP not in result.output
     assert (tmp_path / "extraction" / _DESCRIPTION_KEY / "ips.txt").exists()
